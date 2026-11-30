@@ -182,35 +182,45 @@ function referenceCapital() {
 }
 function hasDemo() { return S.lots.some(l => l.demo) || S.flows.some(f => f.demo) || S.snapshots.some(s => s.demo); }
 // Courbe : un cours manquant un jour (action en saisie manuelle, cours non récupéré) est remplacé par le dernier cours connu
-// de moins de « staleDays » jours, pour que chaque séance compte. Les points concernés sont marqués estimés.
+// de « staleDays » jours de semaine au plus (un week-end ou un jour férié comme Thanksgiving ne fait pas vieillir un cours),
+// pour que chaque séance compte. Les points concernés sont marqués estimés.
+function wdGap(a, b) {
+  if (b <= a) return 0;
+  const n = Core.days(a, b); if (n > 60) return n;
+  let k = 0; for (let d = addDays(a, 1); d <= b; d = addDays(d, 1)) { const w = wdOf(d); if (w >= 1 && w <= 5) k++; }
+  return k;
+}
 function perfPrices() {
-  const all = new Set(), lim = S.settings.staleDays || 4, out = {}, carry = new Set();
+  const all = new Set(), lim = S.settings.staleDays || 4, out = {}, carry = new Set(), byDate = (a, b) => a.date < b.date ? -1 : 1;
   for (const t in S.prices) for (const x of S.prices[t]) all.add(x.date);
-  const days = [...all].sort();
-  for (const t in S.prices) {
-    const own = [...S.prices[t]].sort((a, b) => a.date < b.date ? -1 : 1), have = new Set(own.map(x => x.date)), add = [];
-    let j = -1;
-    for (const d of days) {
-      while (j + 1 < own.length && own[j + 1].date < d) j++;
-      if (have.has(d) || j < 0 || Core.days(own[j].date, d) > lim) continue;
-      add.push({ date: d, price: own[j].price, carry: true }); carry.add(d + '|' + t);
-    }
-    out[t] = add.length ? own.concat(add).sort((a, b) => a.date < b.date ? -1 : 1) : own;
-  }
-  // Position saisie après coup (ou cours jamais enregistrés) : les jours sans cours sont complétés par la clôture
-  // de l'historique du radar si l'action y est. Points marqués estimés (cours ajustés des dividendes en mode ADJ).
-  const man = manualSet();
+  const days = [...all].sort(), base = {};
+  for (const t in S.prices) base[t] = [...S.prices[t]].sort(byDate);
+  // 1. Position saisie après coup (ou cours jamais enregistrés) : les jours sans cours sont d'abord complétés par la clôture
+  // de l'historique du radar si l'action y est (cours ajustés des dividendes en mode ADJ). Avant le report ci-dessous,
+  // pour qu'une clôture du vendredi connue par le radar serve aussi au lundi.
+  const man = manualSet(), eod = S.settings.eodSym || {};
   for (const l of S.lots) {
-    const t = l.ticker; if (man.has(t)) continue;   // saisie manuelle (ex. EL Essilor) : le radar du même symbole peut suivre une autre action (EL Estée Lauder)
+    const t = l.ticker; if (man.has(t) || eod[t]) continue;   // hors USA (ex. EL Essilor) : le radar du même symbole peut suivre une autre action (EL Estée Lauder)
     const w = S.watch.find(x => x.ticker === t && !x.idx), h = w && histFixed(symOf(w), Radar.hist[symOf(w)]);
     if (!h || !h.bars || !h.bars.length) continue;
     const ls = Core.lotState(l), end = ls.closed ? ls.closeDate : todayISO(), bars = new Map(h.bars.map(b => [b[0], b[1]]));
-    const have = new Set((out[t] || []).map(x => x.date)), add = [];
+    const have = new Set((base[t] || []).map(x => x.date)), add = [];
     for (const d of days) {
       if (d < l.date || d > end || have.has(d) || !bars.has(d)) continue;
       add.push({ date: d, price: bars.get(d), carry: true }); carry.add(d + '|' + t); have.add(d);
     }
-    if (add.length) out[t] = (out[t] || []).concat(add).sort((a, b) => a.date < b.date ? -1 : 1);
+    if (add.length) base[t] = (base[t] || []).concat(add).sort(byDate);
+  }
+  // 2. Jours encore sans cours : dernier cours connu, s'il n'a pas plus de « staleDays » jours de semaine.
+  for (const t in base) {
+    const own = base[t], have = new Set(own.map(x => x.date)), add = [];
+    let j = -1;
+    for (const d of days) {
+      while (j + 1 < own.length && own[j + 1].date < d) j++;
+      if (have.has(d) || j < 0 || wdGap(own[j].date, d) > lim) continue;
+      add.push({ date: d, price: own[j].price, carry: true }); carry.add(d + '|' + t);
+    }
+    out[t] = add.length ? own.concat(add).sort(byDate) : own;
   }
   return { prices: out, carry };
 }
@@ -234,7 +244,11 @@ function perf() {
   const pts = t.points.map(p => estD.has(p.date) ? Object.assign({}, p, { est: true }) : p);
   // Jour / semaine / mois / année : séances seulement (samedi et dimanche n'ont pas de cotation). Référence : la dernière clôture
   // avant le début de la période (vendredi pour la semaine, dernier jour de bourse du mois ou de l'année d'avant).
-  const tp = pts.filter(p => wdOf(p.date) >= 1 && wdOf(p.date) <= 5);
+  // Un point daté d'un samedi ou d'un dimanche (relevé, versement saisi le week-end) compte pour la séance du vendredi d'avant :
+  // il n'est plus écarté (avant, Jour et Semaine restaient alors sur une date ancienne).
+  const sessOf = d => { const w = wdOf(d); return w === 6 ? addDays(d, -1) : w === 0 ? addDays(d, -2) : d; };
+  const tpm = new Map(); for (const p of pts) tpm.set(sessOf(p.date), Object.assign({}, p, { date: sessOf(p.date) }));
+  const tp = [...tpm.values()];
   const y = today.slice(0, 4), m = today.slice(0, 7), lastD = tp.length ? tp[tp.length - 1].date : today;
   const per = (from, k) => { const r = Core.periodReturn(tp, from, today); return r && Object.assign(r, { k, start: from }); };
   return {
