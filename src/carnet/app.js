@@ -226,6 +226,12 @@ function perfPrices() {
 }
 // Libellé d'une case : la période elle-même (lundi → vendredi, mois, année civile), ou « depuis le … » si le carnet commence pendant la période.
 const fmtWd = d => new Date(d + 'T12:00:00').toLocaleDateString('fr-FR', { weekday: 'short', day: 'numeric', month: 'short' });
+// Relevés du courtier de la période dont la valeur diffère du calcul de l'app (0,3 % ou plus) : l'écart est compté ce jour-là.
+function relGaps(pts) {
+  const g = pts.filter(p => p.source === 'courtier' && p.appValue > 0 && Math.abs(p.value / p.appValue - 1) >= 0.003).slice(-3);
+  if (!g.length) return '';
+  return `<p class="hint">${g.map(p => `Relevé du ${fmtWd(p.date)} : ${usd(p.value - p.appValue, true)} d’écart avec le calcul de l’app (swaps, frais, cours), compté ce jour-là`).join(' · ')}.</p>`;
+}
 function perfSub(k, p) {
   if (k === 'itd') return 'depuis le ' + fmtDate(p.from).replace(/ \d{4}$/, '');
   if (k === 'day') return fmtWd(p.to) + ' vs ' + fmtWd(p.from);
@@ -2874,10 +2880,11 @@ function viewDash(part) {
     ${BM.tiles}
     ${rangePts.length > 1 ? `<p class="chart-t">${PERIODS.find(x => x[0] === perfRange)[1]} : ${fmtDate(rangePts[0].date)} → ${fmtDate(rangePts[rangePts.length - 1].date)}</p>` : ''}
     ${(perfRange === 'day' && P.day && intradaySVG(P.day, P, BM.at)) || chartSVG(rangePts, BM.at)}
+    ${relGaps(rangePts)}
     <dl class="kv" style="margin-top:10px">${BM.kv}${kv('Drawdown maximal', DD ? `<span class="${cls(DD.dd)}">${pct(DD.dd)}</span>` : 'Non calculable', DD && DD.dd < 0 ? `${fmtDate(DD.peak)} → ${fmtDate(DD.trough)}` : 'sur la période affichée')}</dl>
     <details class="more"><summary>Comment c’est calculé</summary>
     <p class="hint">${method} Un dépôt n’est jamais compté comme un gain, un retrait jamais comme une perte. ${P.freq ? `${P.freq.count} observations, écart médian ${fmtNum(P.freq.medianGap, 1)} jour(s), écart maximal ${P.freq.maxGap} jours. Les baisses survenues entre deux observations (intrajournalières notamment) ne sont pas mesurées.` : ''}
-    Une observation existe quand toutes les positions ouvertes ont un cours saisi le même jour, quand aucune position n’est ouverte, ou quand vous saisissez la valeur du courtier. ● calcul exact, ○ sous-période estimée, ● orange : valeur courtier.</p></details>
+    Une observation existe quand toutes les positions ouvertes ont un cours saisi le même jour, quand aucune position n’est ouverte, ou quand vous saisissez la valeur du courtier. Un relevé du courtier recale le calcul : son écart avec l’app compte une seule fois, le jour du relevé (un relevé du samedi ou du dimanche compte pour le vendredi), puis la courbe suit l’app à partir de la valeur du courtier. ● calcul exact, ○ sous-période estimée, ● orange : valeur courtier.</p></details>
   </section>
   ${closedCard()}
   ${disciplineCard(T)}

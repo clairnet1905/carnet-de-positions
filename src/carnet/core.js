@@ -227,7 +227,11 @@ const Core = (() => {
     for (const b of st.snapshots || []) {
       if (b.date < start || (today && b.date > today) || !isNum(b.netValue)) continue;
       const appObs = map.get(b.date);
-      map.set(b.date, { date: b.date, value: b.netValue, source: 'courtier', appValue: appObs && appObs.source !== 'courtier' ? appObs.value : null });
+      // Valeur de l'app le même jour (ou, un samedi, un dimanche ou sans cours ce jour-là, avec les derniers cours connus) :
+      // sert à repartir du calcul de l'app après le relevé, sans faire revenir l'écart courtier − app le lendemain.
+      let appValue = appObs && appObs.source !== 'courtier' ? appObs.value : null;
+      if (appValue == null) { const est = accountState(st, b.date, 'last'); appValue = isNum(est.equity) ? est.equity : null; }
+      map.set(b.date, { date: b.date, value: b.netValue, source: 'courtier', appValue });
     }
     return [...map.values()].sort((a, b) => a.date < b.date ? -1 : 1);
   }
@@ -240,20 +244,23 @@ const Core = (() => {
     let idx = 1;
     for (let i = 1; i < obs.length; i++) {
       const a = obs[i - 1], b = obs[i];
+      // Après un relevé du courtier, l'étape calculée par l'app part de la valeur de l'app ce jour-là : l'écart entre le courtier
+      // et l'app (swaps réels, frais, cours) compte une seule fois, le jour du relevé, au lieu d'un saut puis d'un retour le lendemain.
+      const av = a.source === 'courtier' && b.source !== 'courtier' && a.appValue > 0 ? a.appValue : a.value;
       const fl = flows.filter(f => f.date > a.date && f.date <= b.date);
       const F = fl.reduce((x, f) => x + f.amount, 0);
       const exact = fl.every(f => f.date === b.date);
       let r;
       if (exact) {
-        if (!(a.value > 0)) return { points: pts, broken: true, brokenAt: b.date };
-        r = (b.value - F) / a.value - 1;
+        if (!(av > 0)) return { points: pts, broken: true, brokenAt: b.date };
+        r = (b.value - F) / av - 1;
       } else {
         // Modified Dietz : flux pondérés par la durée restante de la sous-période.
         const T = days(a.date, b.date);
         const W = fl.reduce((x, f) => x + f.amount * days(f.date, b.date) / T, 0);
-        const den = a.value + W;
+        const den = av + W;
         if (!(den > 0)) return { points: pts, broken: true, brokenAt: b.date };
-        r = (b.value - a.value - F) / den;
+        r = (b.value - av - F) / den;
       }
       idx *= 1 + r;
       pts.push(Object.assign({}, b, { index: idx, r, est: !exact }));
