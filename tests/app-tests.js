@@ -789,6 +789,28 @@ window.__appTests = async function () {
     return bad.length ? bad.join(' | ') : true;
   });
 
+  await t('Performance : un relevé du courtier recale le calcul sans aller-retour (mois de novembre inchangé par un relevé du 31 oct.)', async () => {
+    const bad = [], keepLive = Live.prices;
+    try {
+      const sess = []; let d = '2026-10-20'; while (d <= '2026-11-27') { if (wdOf(d) >= 1 && wdOf(d) <= 5 && d !== '2026-11-26') sess.push(d); d = addDays(d, 1); }
+      const month = snaps => {
+        S.settings.startDate = '2026-10-19'; S.settings.initialCapital = 1000; S.settings.manualTickers = [];
+        S.lots = [lot({ ticker: 'USA', date: '2026-10-20', price: 100, qty: 2 })]; S.flows = []; S.watch = []; S.snapshots = snaps;
+        S.prices = { USA: sess.map((x, i) => ({ date: x, price: 100 + i * 0.3 })) }; Live.prices = {};
+        const P = perf(); return { m: P.month && P.month.r, all: P.itd && P.itd.r, P };
+      };
+      const ref = month([]), sat = month([{ id: 'a', date: '2026-10-31', netValue: 1060 }]), wd = month([{ id: 'b', date: '2026-11-11', netValue: 1060 }]), same = month([{ id: 'c', date: '2026-11-11', netValue: null }]);
+      if (!(Math.abs(sat.m - ref.m) < 0.05)) bad.push(`relevé du samedi 31 oct. : mois ${fmtNum(sat.m, 2)} % au lieu de ${fmtNum(ref.m, 2)} %`);
+      // Relevé en novembre plus haut que l'app : l'écart compte une fois en novembre, il ne revient pas le lendemain
+      const a11 = wd.P.obs.find(o => o.date === '2026-11-11'), gap = a11 && (a11.value / a11.appValue - 1) * 100;
+      if (!(gap > 2) || !(wd.m > ref.m + gap * 0.8)) bad.push(`relevé du 11 nov. : écart ${gap && fmtNum(gap, 2)} %, mois ${fmtNum(wd.m, 2)} % vs ${fmtNum(ref.m, 2)} %`);
+      // Depuis le début : l'écart du relevé du 31 oct. reste compté (une fois)
+      if (!(sat.all > ref.all + 3)) bad.push(`depuis le début : ${fmtNum(sat.all, 2)} % vs ${fmtNum(ref.all, 2)} %`);
+      const txt = relGaps(wd.P.pts); if (!/Relevé du mer\. 11 nov\./.test(txt) || !/compté ce jour-là/.test(txt)) bad.push('explication : ' + txt.replace(/<[^>]+>/g, ''));
+    } finally { Live.prices = keepLive; S.snapshots = []; }
+    return bad.length ? bad.join(' | ') : true;
+  });
+
   reset(); tab = 'dash';
   return out;
 };
