@@ -624,7 +624,7 @@ const nearEarn = (t, d) => (Earn.map[t] || []).some(([e]) => e <= d && d <= addD
 async function refreshQuotes(manual, hotOnly) {
   const key = quoteKey();
   if (!key || Live.busy) return;
-  refreshEarnings(); refreshSectors();
+  refreshEarnings(); refreshSectors(); phoneMacro().catch(() => {});
   const skip = manualSet();
   const openT = new Set(S.lots.filter(l => !Core.lotState(l).closed).map(l => l.ticker));
   // Ordre : indices, positions ouvertes, puis actions du radar de la plus proche à la plus éloignée de sa SMA.
@@ -1686,16 +1686,49 @@ function marketLight() {
 }
 // Contexte FRED (robot) : VIX, stress du crédit (écart des obligations à haut rendement), taux à 10 ans.
 // Contexte du marché : VIX et taux 10 ans en séance (CBOE, robot macro.yml) s'ils sont plus récents que FRED ; stress crédit toujours FRED.
+// VIX et taux 10 ans depuis l'iPhone pendant la séance : GitHub saute presque tous les passages du robot en journée.
+// Essai avec votre clé Twelve Data, puis Finnhub (toutes les 5 minutes au plus) ; une source refusée n'est pas réessayée avant le lendemain.
+const MACRO_PH_KEY = 'carnet-positions:macro-phone';
+const MacroPh = (() => { try { return JSON.parse(localStorage.getItem(MACRO_PH_KEY)) || {}; } catch (e) { return {}; } })();
+async function phoneMacro() {
+  if (MacroPh.busy || !marketOpen(Date.now()) || Date.now() - (MacroPh.tried || 0) < 300000) return;
+  const day = nyParts(Date.now()).date; if (MacroPh.day !== day) { MacroPh.day = day; MacroPh.no = {}; }
+  MacroPh.no = MacroPh.no || {}; MacroPh.busy = true; MacroPh.tried = Date.now();
+  const pct10 = v => v == null ? null : v > 20 ? v / 10 : v;   // TNX de la CBOE : 10 × le taux (49,78 → 4,978 %)
+  const srcs = [];
+  if (tdKey()) srcs.push(['Twelve Data', ['VIX', 'TNX'], async sym => {
+    const r = await fetch(`https://api.twelvedata.com/quote?symbol=${sym}&apikey=${encodeURIComponent(tdKey())}`, { cache: 'no-store' });
+    const j = r.ok ? await r.json() : null, c = j ? +j.close : 0, p = j ? +j.previous_close : 0;
+    return c > 0 ? [new Date((+j.timestamp || Date.now() / 1000) * 1000).toISOString(), c, p > 0 ? p : null] : null; }]);
+  if (quoteKey()) srcs.push(['Finnhub', ['^VIX', '^TNX'], async sym => {
+    const q = await fetchQuote(sym, quoteKey());
+    return q && q.c > 0 && q.t > 0 ? [new Date(q.t * 1000).toISOString(), q.c, q.pc > 0 ? q.pc : null] : null; }]);
+  try {
+    for (const [name, [sv, st], get] of srcs) {
+      if (MacroPh.no[name]) continue;
+      let v = null, t = null;
+      try { v = await get(sv); } catch (e) { if (e.stop) break; }
+      if (!v) { MacroPh.no[name] = true; continue; }
+      try { t = await get(st); } catch (e) {}
+      MacroPh.data = { at: Date.now(), src: name, vix: v, tnx: t ? [t[0], pct10(t[1]), pct10(t[2])] : null };
+      break;
+    }
+    try { localStorage.setItem(MACRO_PH_KEY, JSON.stringify({ day: MacroPh.day, no: MacroPh.no, data: MacroPh.data })); } catch (e) {}
+    if (MacroPh.data && Date.now() - MacroPh.data.at < 60000 && (tab === 'dash' || tab === 'calc')) render();
+  } finally { MacroPh.busy = false; }
+}
 function macroNow() {
-  const F = Radar.robot && Radar.robot.macro, L = Radar.macroLive;
+  // La plus récente des deux : robot (Gist carnet-macro.json) ou iPhone (vos clés).
+  const F = Radar.robot && Radar.robot.macro, L = [Radar.macroLive, MacroPh.data].filter(x => x && x.vix && x.vix[0]).sort((a, b) => Date.parse(b.vix[0]) - Date.parse(a.vix[0]))[0] || null;
   const q = x => x && x[1] > 0 && Date.now() - Date.parse(x[0]) < 5 * 864e5 ? x : null;
-  const lv = L && q(L.vix), lt = L && q(L.tnx), lvD = lv && nyParts(Date.parse(lv[0])).date;
+  const Lt = [Radar.macroLive, MacroPh.data].filter(x => x && x.tnx && x.tnx[0]).sort((a, b) => Date.parse(b.tnx[0]) - Date.parse(a.tnx[0]))[0] || null;   // taux : la source la plus récente qui l'a
+  const lv = L && q(L.vix), lt = Lt && q(Lt.tnx), lvD = lv && nyParts(Date.parse(lv[0])).date;
   const liveV = lv && (!F || !F.vix || lvD >= F.vix[0]);
   if (!liveV && !(F && F.vix)) return null;
   const ltD = lt && nyParts(Date.parse(lt[0])).date, liveT = lt && (!F || !F.t10 || ltD >= F.t10[0]);
   const o = { v: liveV ? lv[1] : F.vix[1], vPrev: liveV ? lv[2] : null, vDate: liveV ? lvD : F.vix[0], live: !!liveV,
     t: liveT ? lt[1] : F && F.t10 ? F.t10[1] : null, t0: F && F.t10 ? F.t10[2] : null, tPrev: liveT ? lt[2] : null,
-    hy: F && F.hy ? F.hy[1] : null, hyDate: F && F.hy ? F.hy[0] : null, fredDate: F && F.vix ? F.vix[0] : null };
+    hy: F && F.hy ? F.hy[1] : null, hyDate: F && F.hy ? F.hy[0] : null, fredDate: F && F.vix ? F.vix[0] : null, src: liveV ? L.src || 'CBOE' : 'FRED' };
   if (liveV) { const n = nyParts(Date.parse(lv[0])), D = nyDay(n.date); o.inSession = D.open && n.min >= 570 && n.min < D.close; o.hm = String(Math.floor(n.min / 60)).padStart(2, '0') + ':' + String(n.min % 60).padStart(2, '0'); }
   return o;
 }
@@ -1708,7 +1741,7 @@ function macroLine() {
   const chg = (a, b, u) => a != null && b != null && Math.abs(a - b) >= 0.005 ? `${a - b >= 0 ? '+' : '−'}${fmtNum(Math.abs(a - b), 2)}${u} aujourd’hui` : '';
   const vSub = [vl[1], chg(v, M.vPrev, '')].filter(Boolean).join(' · ');
   const tSub = [chg(t, M.tPrev, ''), t0 != null ? (t - t0 >= 0 ? '+' : '−') + fmtNum(Math.abs(t - t0), 2) + ' sur 1 mois' : ''].filter(Boolean)[0] || '';
-  const src = M.live ? `VIX et taux 10 ans : CBOE, différé 15 min, ${M.inSession ? `${M.hm} à New York` : `clôture du ${fmtDate(M.vDate)}`}.${hy != null ? ` Stress crédit : FRED, ${fmtDate(M.hyDate)}.` : ''}` : `Source FRED, clôture du ${fmtDate(M.vDate)}.`;
+  const src = M.live ? `VIX et taux 10 ans : ${esc(M.src)}, différé jusqu’à 15 min, ${M.inSession ? `${M.hm} à New York` : `clôture du ${fmtDate(M.vDate)}`}.${hy != null ? ` Stress crédit : FRED, ${fmtDate(M.hyDate)}.` : ''}` : `Source FRED, clôture du ${fmtDate(M.vDate)}.`;
   return `<div class="macro num"><div><small>VIX</small><b class="${vl[0]}">${fmtNum(v, 1)}</b><small>${vSub}</small></div>${hy != null ? `<div><small>Stress crédit</small><b class="${hl[0]}">${fmtNum(hy, 2)} %</b><small>${hl[1]}</small></div>` : ''}${t != null ? `<div><small>Taux 10 ans</small><b>${fmtNum(t, 2)} %</b><small>${tSub}</small></div>` : ''}</div><p class="hint" style="margin:4px 0 0">${txt}. ${src}</p>`;
 }
 const feuLine = L => L ? `<div class=\"feu ${L.lvl}\"><i aria-hidden="true"></i><span><strong>${L.label}</strong> · ${L.up}/${L.n} de vos SMA au-dessus (${L.per.map(p => `${p.t} ${p.u}/${p.k}`).join(', ')}) : ${L.txt}.</span></div>` : '';
