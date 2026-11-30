@@ -753,6 +753,42 @@ window.__appTests = async function () {
     return bad.length ? bad.join(' | ') : true;
   });
 
+  await t('Performance : Jour et Semaine suivent la séance après Thanksgiving et un week-end, point du week-end compté au vendredi', async () => {
+    const bad = [], keepLive = Live.prices;
+    try {
+      // Lundi 30 nov. 2026 : séance ouverte ; Thanksgiving jeudi 26 ; dernier cours d'une position en saisie manuelle : mercredi 25.
+      const today = todayISO(), mon = today, sess = []; let d = addDays(mon, -28);
+      while (d < mon) { if (wdOf(d) >= 1 && wdOf(d) <= 5) sess.push(d); d = addDays(d, 1); }
+      const fri = sess[sess.length - 1], wed = sess[sess.length - 3];
+      S.settings.startDate = sess[0]; S.settings.initialCapital = 1000; S.settings.manualTickers = ['EUX']; S.settings.staleDays = 4;
+      S.lots = [lot({ ticker: 'USA', date: sess[0], price: 100 }), lot({ ticker: 'EUX', date: sess[0], price: 50 })]; S.flows = []; S.snapshots = [];
+      S.prices = { USA: sess.map((x, i) => ({ date: x, price: 100 + i, src: 'auto' })), EUX: sess.filter(x => x <= wed).map((x, i) => ({ date: x, price: 50 + i * 0.5 })) };
+      Live.prices = { USA: { date: mon, price: 130, live: true, at: Date.now(), dp: 1 } };
+      // jours de semaine entre le dernier cours (mercredi) et aujourd'hui : 3 si aujourd'hui est lundi et que jeudi, vendredi comptent
+      if (wdGap(wed, mon) > 4) bad.push('écart en jours de semaine : ' + wdGap(wed, mon));
+      const saved = S.prices; S.prices = withLive(saved); const P = perf(); S.prices = saved;
+      if (wdOf(mon) >= 1 && wdOf(mon) <= 5) {
+        if (!P.day || P.day.to !== mon || P.day.from !== fri) bad.push('Jour : ' + JSON.stringify(P.day && [P.day.from, P.day.to]));
+        if (!P.week || P.week.to !== mon) bad.push('Semaine : ' + JSON.stringify(P.week && [P.week.from, P.week.to]));
+      }
+      // Clôture du vendredi connue seulement par le radar : reportée au lundi
+      S.settings.manualTickers = []; Live.prices = {};
+      S.prices = { USA: sess.filter(x => x <= wed).map((x, i) => ({ date: x, price: 100 + i })), EUX: sess.map((x, i) => ({ date: x, price: 50 })).concat([{ date: mon, price: 51 }]) };
+      S.watch = [{ id: 'u', ticker: 'USA', period: 5, tf: 'D', sym: '' }];
+      Radar.hist.USA = { bars: sess.map((x, i) => [x, 100 + i]), n: sess.length, full: 1, last: fri, adj: adjMode() };
+      const pp = perfPrices(), u = pp.prices.USA.find(x => x.date === mon), uf = pp.prices.USA.find(x => x.date === fri);
+      if (!uf || uf.price !== 100 + sess.length - 1 || !u || u.price !== uf.price) bad.push('report de la clôture du radar : ' + JSON.stringify([uf, u]));
+      // Point du week-end (relevé saisi un samedi) : compté pour le vendredi, pas écarté
+      const sat = addDays(fri, 1);
+      if (sat < today) {
+        S.prices = { USA: sess.map((x, i) => ({ date: x, price: 100 + i })), EUX: sess.map(x => ({ date: x, price: 50 })) };
+        S.snapshots = [{ id: 'sn', date: sat, netValue: 2000 }];
+        const P2 = perf(); if (!P2.day || P2.day.to !== fri || !(P2.day.r > 20)) bad.push('point du samedi : ' + JSON.stringify(P2.day && [P2.day.from, P2.day.to, P2.day.r]));
+      }
+    } finally { Live.prices = keepLive; S.snapshots = []; }
+    return bad.length ? bad.join(' | ') : true;
+  });
+
   reset(); tab = 'dash';
   return out;
 };
