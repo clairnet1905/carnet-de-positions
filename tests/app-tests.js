@@ -589,7 +589,7 @@ window.__appTests = async function () {
       Radar.robot = Object.assign({}, keepR || {}, { macro: { at: 1, vix: ['2026-01-02', 19.3], hy: ['2026-01-02', 3.23], t10: ['2026-01-02', 5.15, 5.01] } });
       Radar.macroLive = { at: Date.now(), vix: [now, 22.91, 19.3], tnx: [now, 5.121, 5.15] };
       const M = macroNow(); if (!M || M.v !== 22.91 || !M.live || M.t !== 5.121 || M.hy !== 3.23) bad.push('macro : ' + JSON.stringify(M));
-      const ml = macroLine(); if (!/22,9/.test(ml) || !/CBOE, différé 15 min/.test(ml) || !/\+3,61 aujourd’hui/.test(ml) || !/FRED/.test(ml)) bad.push('ligne VIX : ' + ml.replace(/<[^>]+>/g, ' ').slice(0, 220));
+      const ml = macroLine(); if (!/22,9/.test(ml) || !/CBOE, différé jusqu’à 15 min/.test(ml) || !/\+3,61 aujourd’hui/.test(ml) || !/FRED/.test(ml)) bad.push('ligne VIX : ' + ml.replace(/<[^>]+>/g, ' ').slice(0, 220));
       Radar.macroLive = { at: 1, vix: ['2025-12-01T20:00:00Z', 30, 29] };
       if (macroNow().v !== 19.3 || macroNow().live) bad.push('CBOE périmé gardé');
       // 2. Résultats : nouveau trimestre en tête, comparé au précédent et à il y a 1 an
@@ -808,6 +808,21 @@ window.__appTests = async function () {
       if (!(sat.all > ref.all + 3)) bad.push(`depuis le début : ${fmtNum(sat.all, 2)} % vs ${fmtNum(ref.all, 2)} %`);
       const txt = relGaps(wd.P.pts); if (!/Relevé du mer\. 11 nov\./.test(txt) || !/compté ce jour-là/.test(txt)) bad.push('explication : ' + txt.replace(/<[^>]+>/g, ''));
     } finally { Live.prices = keepLive; S.snapshots = []; }
+    return bad.length ? bad.join(' | ') : true;
+  });
+
+  await t('VIX : la valeur la plus récente gagne (robot ou iPhone), source affichée', async () => {
+    const bad = [], keepR = Radar.robot, keepL = Radar.macroLive, keepP = MacroPh.data;
+    try {
+      const t1 = new Date(Date.now() - 3600000).toISOString().replace(/\.\d+Z$/, 'Z'), t2 = new Date(Date.now() - 600000).toISOString().replace(/\.\d+Z$/, 'Z');
+      Radar.robot = Object.assign({}, keepR || {}, { macro: { at: 1, vix: ['2026-01-02', 19.3], hy: ['2026-01-02', 3.2], t10: ['2026-01-02', 5.1, 5.0] } });
+      Radar.macroLive = { at: 1, src: 'Yahoo', vix: [t1, 21, 20], tnx: [t1, 4.9, 4.8] };
+      MacroPh.data = { at: 2, src: 'Finnhub', vix: [t2, 23.5, 20], tnx: null };
+      const M = macroNow(); if (!M || M.v !== 23.5 || M.src !== 'Finnhub' || M.t !== 4.9) bad.push('plus récente : ' + JSON.stringify(M && { v: M.v, src: M.src, t: M.t }));
+      if (!/VIX et taux 10 ans : Finnhub/.test(macroLine())) bad.push('source affichée : ' + macroLine().replace(/<[^>]+>/g, ' ').slice(0, 200));
+      MacroPh.data = { at: 2, src: 'Finnhub', vix: ['2025-01-02T15:00:00Z', 40, 39] };
+      if (macroNow().v !== 21 || macroNow().src !== 'Yahoo') bad.push('ancienne valeur iPhone gagnée');
+    } finally { Radar.robot = keepR; Radar.macroLive = keepL; MacroPh.data = keepP; }
     return bad.length ? bad.join(' | ') : true;
   });
 
