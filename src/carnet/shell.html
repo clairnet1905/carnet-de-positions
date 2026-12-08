@@ -62,7 +62,9 @@ nav.tabs .s{display:none}
   nav.tabs button[aria-selected="true"]{background:none}
   nav.tabs .l{display:none} nav.tabs .s{display:inline}
 }
-@media (min-width:820px){ body{padding-bottom:40px} .top .wrap{flex-wrap:nowrap} .hst{order:3;margin-left:0;flex-direction:column;align-items:flex-end;gap:3px} .sync{min-width:0;max-width:260px;white-space:nowrap;overflow:hidden;padding-block:2px} .sync span{overflow:hidden;text-overflow:ellipsis;min-width:0} .sync .hdr-val{flex:none} .nyc{padding-block:2px} nav.tabs{margin-left:auto} }
+/* Ordinateur : en-tête sur deux lignes (logo et pastilles, puis les six onglets sur une ligne) ; tout sur une ligne ne tient pas dans 1 100 px */
+@media (min-width:820px){ body{padding-bottom:40px} .top .wrap{flex-wrap:wrap;row-gap:2px} .hst{margin-left:auto;flex-direction:row;align-items:center;gap:6px} .sync{min-width:0;max-width:260px;white-space:nowrap;overflow:hidden;padding-block:2px} .sync span{overflow:hidden;text-overflow:ellipsis;min-width:0} .sync .hdr-val{flex:none} .nyc{padding-block:2px} nav.tabs{flex:1 0 100%;margin:0 -12px -4px;padding-top:3px;border-top:1px solid var(--line)} nav.tabs button{white-space:nowrap;padding-block:6px} }
+@media (min-width:820px) and (max-width:899px){ nav.tabs .l{display:none} nav.tabs .s{display:inline} }
 main{padding-block:18px 28px;display:grid;gap:16px}
 section.card{background:var(--surface);border:1px solid var(--line);border-radius:var(--r);padding:18px;display:grid;gap:14px;min-width:0;box-shadow:var(--shadow)}
 .sec-head{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}
