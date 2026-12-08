@@ -165,6 +165,7 @@ async function syncNow() {
     } else if (localChanged || pend) await pushRemote();
     Store.lastOk = Date.now(); setSync('synced');
     if (tab === 'set') render();
+    setTimeout(pushStopsMt5, 0);
     if (!Store.backupTried) { Store.backupTried = true; setTimeout(() => backupNow().catch(() => {}), 3000); }
   } catch (e) {
     if (e instanceof TypeError || !navigator.onLine) setSync('offline'); else setSync('error', e.message);
@@ -282,12 +283,28 @@ async function pullMt5(force) {
     }
     const g = await gh('/gists/' + Store.cfg.mt5Id), f = g.files && g.files[MT5_FILE];
     if (!f) { delete Store.cfg.mt5Id; writeJSON(SYNC_KEY, Store.cfg); return; }
+    if (!g.files[STOPS_FILE]) { try { localStorage.removeItem(STOPS_KEY); } catch (e) {} }
+    setTimeout(pushStopsMt5, 0);
     const M = JSON.parse(f.truncated || f.content == null ? await (await fetch(f.raw_url, { cache: 'no-store' })).text() : f.content);
     if (M && M.sent && M.sum && (!Radar.mt5 || M.sent !== Radar.mt5.sent)) {
       Radar.mt5 = M; writeJSON(MT5_LIVE_KEY, M);
       if (!mt5AutoSnap(M) && (tab === 'dash' || tab === 'set')) render();
     }
   } catch (e) { /* hors ligne : on réessaiera */ } finally { Store.mt5Busy = false; }
+}
+// Liste des stops pour CarnetSync (alerte ntfy avant la coupure, voir stopsTxt) : ajoutée au Gist MT5, réécrite seulement si elle change.
+// CarnetSync n'écrit que son propre fichier : il ne l'efface jamais.
+const STOPS_FILE = 'carnet-stops.txt', STOPS_KEY = 'carnet-positions:stops-sent';
+async function pushStopsMt5() {
+  if (!Store.cfg || !Store.cfg.mt5Id || Store.stopsBusy || hasDemo()) return;
+  const txt = stopsTxt(), key = Store.cfg.mt5Id + '|' + txt;
+  let last = null; try { last = localStorage.getItem(STOPS_KEY); } catch (e) {}
+  if (last === key) return;
+  Store.stopsBusy = true;
+  try {
+    await gh('/gists/' + Store.cfg.mt5Id, { method: 'PATCH', body: JSON.stringify({ files: { [STOPS_FILE]: { content: txt } } }) });
+    try { localStorage.setItem(STOPS_KEY, key); } catch (e) {}
+  } catch (e) { /* hors ligne : réessayé à la prochaine synchro */ } finally { Store.stopsBusy = false; }
 }
 // VIX et taux à 10 ans en séance : robot macro.yml (CBOE, différé 15 min) dans son propre Gist « carnet-macro.json ».
 // Relu toutes les 5 minutes pendant la séance, toutes les heures sinon. Petit fichier : rien à voir avec le radar.
