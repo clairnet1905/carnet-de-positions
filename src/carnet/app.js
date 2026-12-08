@@ -1839,6 +1839,19 @@ function stopHits() {
   }
   return out.sort((a, b) => a.t < b.t ? -1 : 1);
 }
+// Liste des stops pour CarnetSync (MetaTrader), écrite dans son Gist : 20 min avant la coupure, il compare le cours en direct au stop
+// le jour de la clôture qui compte (J chaque jour, S dernière séance de la semaine, M dernière du mois) et prévient par ntfy.
+// Ni montant ni quantité : symbole IC Markets, ticker, stop le plus haut des lots ouverts, unité. Plus les jours fériés et séances courtes NYSE.
+function stopsTxt() {
+  const rev = {}; for (const [b, t] of Object.entries(mt5Alias())) rev[t] = b;
+  const by = new Map(), clean = x => String(x).replace(/\s+/g, '');
+  for (const l of S.lots) if (!l.demo && !Core.lotState(l).closed && isNum(l.stopCurrent) && l.stopCurrent > 0) by.set(l.ticker, Math.max(by.get(l.ticker) || 0, l.stopCurrent));
+  const d0 = todayISO(), y = +d0.slice(0, 4), cal = [y, y + 1].map(nyHolidays);
+  const hol = cal.flatMap(c => Object.keys(c.H)).filter(d => d >= d0).sort(), early = cal.flatMap(c => [...c.early]).filter(d => d >= d0).sort();
+  const out = ['carnet-stops 1', 'on ' + (S.settings.mt5Hit === false ? 0 : 1), 'hol ' + hol.join(' '), 'early ' + early.join(' ')];
+  for (const [t, st] of [...by].sort((a, b) => a[0] < b[0] ? -1 : 1)) out.push(`${clean(rev[t] || t)} ${clean(t)} ${+st.toFixed(4)} ${stopTf(t)}`);
+  return out.join('\n') + '\n';
+}
 // Choix : les SMA de l'action au radar, plus toute autre SMA ajoutée à la main (unité + période).
 const smaChip = (k, on) => `<label class="chip"><input type="checkbox" name="sma" value="${esc(k)}" ${on ? 'checked' : ''}> ${smaLbl(k)}</label>`;
 function smaChoices(t, on) {
@@ -3613,6 +3626,14 @@ function viewSettings() {
 }
 // ----- Notifications ntfy : le robot envoie aussi chaque notification à l'app gratuite ntfy (sans compte), sans les montants du compte -----
 const NTFY_RE = /^[A-Za-z0-9_-]{12,64}$/;
+// État de l'alerte avant la coupure : version de CarnetSync et nombre de stops lus dans sa liste (envoyés avec le compte).
+function mt5HitHint() {
+  let M = null; try { M = mt5Data(); } catch (e) {}
+  const tail = ' Une position est signalée le jour où sa clôture compte, si le cours est sur ou sous son stop. Rien n’est vendu à votre place.';
+  if (!M || !M.sum) return 'L’alerte avant la coupure demande CarnetSync dans MetaTrader, avec votre canal ntfy dans ses réglages (onglet Entrées).' + tail;
+  if (!(parseFloat(M.ver) >= 1.03)) return 'CarnetSync est à mettre à jour (version 1.03) : en attendant, seul le rappel habituel arrive avant la coupure.' + tail;
+  return `CarnetSync ${esc(M.ver)} : ${M.stops > 0 ? `${M.stops} stop(s) lus dans votre liste` : M.stops === 0 ? 'liste lue, aucun stop' : 'liste des stops pas encore lue (elle l’est en séance)'}.` + tail;
+}
 function ntfyCard() {
   const n = S.settings.ntfy || {};
   return `<section class="card" id="ntfy">
@@ -3624,7 +3645,11 @@ function ntfyCard() {
       <li>Touchez « Enregistrer », puis « Envoyer un test ».</li></ol>
     <div class="fields"><div class="fld wide"><label for="ntfy-topic">Nom du canal</label><input id="ntfy-topic" value="${esc(n.topic || '')}" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="12 caractères au moins"></div></div>
     <div class="row"><button class="btn sm" data-act="ntfy-gen">Proposer un nom</button><button class="btn sm primary" data-act="ntfy-save">Enregistrer</button><button class="btn sm" data-act="ntfy-test" ${n.topic ? '' : 'disabled'}>Envoyer un test</button></div>
-    ${n.topic ? `<label class="check" style="margin-top:8px"><input type="checkbox" data-act="ntfy-on" ${n.on ? 'checked' : ''}> Envoyer les notifications du robot sur ntfy</label>` : ''}
+    ${n.topic ? `<label class="check" style="margin-top:8px"><input type="checkbox" data-act="ntfy-on" ${n.on ? 'checked' : ''}> Envoyer les notifications du robot sur ntfy</label>
+    <h3 class="nth">Sous le stop</h3>
+    <label class="check"><input type="checkbox" data-act="push-opt" data-k="pushHit" ${S.settings.pushHit !== false ? 'checked' : ''}> Après la clôture (robot du soir) : J chaque soir, S en fin de semaine, M en fin de mois</label>
+    <label class="check" style="margin-top:6px"><input type="checkbox" data-act="push-opt" data-k="mt5Hit" ${S.settings.mt5Hit !== false ? 'checked' : ''}> 20 min avant la coupure des ordres, sur le cours MetaTrader (CarnetSync)</label>
+    <p class="hint" id="mt5hit">${mt5HitHint()}</p>` : ''}
     <p class="hint">Le nom du canal sert de mot de passe : ne le partagez pas. Il est gardé dans vos données synchronisées (Gist secret) et lu par le robot chaque soir. Les notifications iPhone actuelles continuent en parallèle.</p>
   </section>`;
 }
