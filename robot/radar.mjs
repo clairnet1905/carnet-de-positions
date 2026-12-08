@@ -8,6 +8,7 @@ import { addDays, days, lastSession, prevWeekday, nextWeekday, weekKey, barsNeed
 import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
 import { riskCheck } from './risk.mjs';
+import { hitCheck } from './hit.mjs';
 import { fetchEU, mergeEU, euroClosed, EU_FILE } from './eod.mjs';
 import { labUnit, labCombo, packUnit, doneBars, LAB_PERIODS, LAB_MIN_TRADES } from './labsma.mjs';
 
@@ -275,6 +276,18 @@ if (S.settings.pushStops !== false) {
   }
   if (lines.length && !first) payloads.push({ title: `Stops · ${lines.length} à remonter`, body: lines.slice(0, 6).join('\n') + (lines.length > 6 ? `\n+ ${lines.length - 6} autre(s) dans l’app` : ''), tag: 'stops-' + ls, url: './#dash', badge: lines.length });
 }
+// Stop touché à la clôture, au rythme de l'unité d'entrée (J, S, M) : voir hit.mjs. Cours brut du soir (pas recalé des dividendes).
+// Action en saisie manuelle (ex. EL = Essilor, alors que le radar suit Estée Lauder) : cours EODHD ou saisi dans l'app, jamais le radar.
+if (!first) {
+  const lastPx = t => {
+    const T = String(t).toUpperCase();
+    if (!manual.has(T)) { const w = S.watch.find(x => x.ticker === t && !x.idx), h = w && hist[symOf(w)], b = h && h.bars[h.bars.length - 1]; if (b) return { date: b[0], price: b[1] }; }
+    const e = ((EU && EU.px && EU.px[t]) || []).map(x => ({ date: x[0], price: x[1] })), p = ((S.prices || {})[t] || []).map(x => ({ date: x.date, price: x.price }));
+    return e.concat(p).sort((a, b) => a.date < b.date ? -1 : a.date > b.date ? 1 : 0).pop() || null;
+  };
+  try { const hc = hitCheck(S, lastPx, ls, R.notified); payloads.push(...hc.payloads); extra.push(...hc.keys); if (hc.keys.length) log(`Sous le stop : ${hc.keys.map(k => k.split('|')[1]).join(', ')}`); }
+  catch (e) { log('Stop touché : ' + e.message); }
+}
 // Résultats : positions ouvertes qui publient d'ici le prochain jour de bourse (week-end compris le vendredi).
 if (S.settings.pushEarn !== false && FINNHUB_KEY && openT.length) {
   try {
@@ -340,7 +353,7 @@ if (payloads.length && NT.on && /^[A-Za-z0-9_-]{12,64}$/.test(NT.topic || '')) {
   for (const p of payloads) {
     try {
       const r = await fetch('https://ntfy.sh/', { method: 'POST', signal: AbortSignal.timeout(15000), headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ topic: NT.topic, title: p.title, message: p.nb || p.body, click: new URL(p.url || './', SITE).href, priority: /^(risk|stops)/.test(p.tag || '') ? 4 : 3 }) });
+        body: JSON.stringify({ topic: NT.topic, title: p.title, message: p.nb || p.body, click: new URL(p.url || './', SITE).href, priority: /^(risk|stops|hitnow)/.test(p.tag || '') ? 4 : 3 }) });
       if (r.ok) ok++; else log('ntfy refusé : ' + r.status);
     } catch (e) { log('ntfy : ' + e.message); }
   }
