@@ -4147,7 +4147,7 @@ function mt5AutoSnap(M) {
 const mt5DiffMemo = { k: '', n: 0 };
 function mt5DiffCount(M) {
   const k = M.sent + '|' + S.updatedAt;
-  if (mt5DiffMemo.k !== k) { let n = 0; try { n = mt5Diff(mt5LiveRep(M), mt5Since()).out.filter(x => x.g !== 'acct' && x.g !== 'px').length; } catch (e) {} Object.assign(mt5DiffMemo, { k, n }); }
+  if (mt5DiffMemo.k !== k) { let n = 0; try { n = mt5Diff(mt5LiveRep(M), mt5Since()).out.filter(x => x.g !== 'acct' && x.g !== 'px' && x.g !== 'alias').length; } catch (e) {} Object.assign(mt5DiffMemo, { k, n }); }
   return mt5DiffMemo.n;
 }
 const MT5_ALERT = () => isNum(S.settings.mt5Alert) ? S.settings.mt5Alert : 120;
@@ -4170,6 +4170,7 @@ function mt5SetupCard() {
   const M = mt5Data(), on = M && M.sum, repo = repoInfo();
   return `<section class="card"><div class="sec-head"><h2>MetaTrader en direct</h2>${on ? '<button class="btn sm" data-act="mt5-live">Comparer</button>' : ''}</div>
     <p class="lead">${on ? `Reçu ${mt5AgeTxt(mt5Age(M))} · ${(M.open || []).length} position(s) · ${(M.deals || []).length} transaction(s) sur ${M.days || '?'} jours.` : 'Pas encore de données : installez le programme CarnetSync dans MetaTrader (une fois).'}</p>
+    ${mt5AliasBox()}
     <details class="more" ${on ? '' : 'open'}><summary>Installer le programme CarnetSync</summary>
     <ol class="steps">
       <li>Téléchargez <a href="${repo}/blob/main/mt5/CarnetSync.mq5" target="_blank" rel="noopener">CarnetSync.mq5</a>. Lecture seule : il ne contient aucune fonction d’ordre.</li>
@@ -4179,6 +4180,13 @@ function mt5SetupCard() {
     </ol>
     <div class="row"><button class="btn sm" data-act="mt5-copy-token">Copier le jeton GitHub</button>${S.settings.ntfy && S.settings.ntfy.topic ? '<button class="btn sm" data-act="mt5-copy-ntfy">Copier le canal ntfy</button>' : ''}</div>
     <p class="hint">Copié sur l’iPhone, le jeton se colle sur le Mac (presse-papiers partagé d’Apple). MetaTrader doit rester ouvert : il envoie le compte toutes les 5 minutes et à chaque ordre exécuté. Chaque nuit, la valeur nette devient le relevé du jour (recalage de la performance).</p></details></section>`;
+}
+function mt5AliasBox() {
+  const al = Object.entries(mt5Alias()).sort((a, b) => a[0] < b[0] ? -1 : 1);
+  return `<div class="m5a"><h3>Symboles différents chez IC Markets</h3>
+    ${al.map(([b, t]) => `<div class="tnr"><span><b>${esc(b)}</b> chez IC Markets = <b>${esc(t)}</b> dans le carnet</span><button type="button" class="btn sm" data-act="mt5-alias-del" data-b="${esc(b)}">Retirer</button></div>`).join('')}
+    <div class="row"><input id="m5aB" aria-label="Symbole dans MetaTrader" placeholder="MVRS" autocapitalize="characters" autocomplete="off" spellcheck="false"><span aria-hidden="true">→</span><input id="m5aT" aria-label="Ticker du carnet" placeholder="META" autocapitalize="characters" autocomplete="off" spellcheck="false"><button type="button" class="btn sm" data-act="mt5-alias-add">Ajouter</button></div>
+    <p class="hint">Quand IC Markets garde un ancien nom (MVRS pour Meta). Le carnet garde le vrai ticker pour les cours, le radar et les SMA ; seule la comparaison avec MetaTrader fait le lien. « Comparer » le propose aussi quand les opérations sont identiques.</p></div>`;
 }
 function copyText(v, what) {
   if (!v) { toast(what + ' : rien à copier sur cet appareil'); return; }
@@ -4197,11 +4205,15 @@ function mt5Since() {
 }
 // Date de la photo du compte : dernière séance close à l'édition du rapport (heure du serveur MT5, clôture US vers 23 h).
 const mt5SnapDate = rep => !rep.gen ? rep.to : lastWeekday(wdOf(rep.gen.date) >= 1 && wdOf(rep.gen.date) <= 5 && rep.gen.time < '23:00' ? addDays(rep.gen.date, -1) : rep.gen.date);
+// Symboles différents chez IC Markets : symbole MT5 sans suffixe -> ticker du carnet, par ex. MVRS -> META (ancien ticker de Meta gardé par IC Markets).
+// Le carnet garde le vrai ticker (cours, radar, SMA) ; seule la comparaison avec MetaTrader fait le lien. Réglages › MetaTrader, ou « Relier » dans Comparer.
+const mt5Alias = () => S.settings.mt5Alias || {};
+function mt5Tk(sym, have) { if (have && have.has(sym)) return sym; const b = Core.mt5Ticker(sym); return b ? mt5Alias()[b.toUpperCase()] || b : null; }
 // Écarts entre le rapport et le carnet. Chaque ligne : { g (groupe), txt, on (cochée par défaut), fix (st => void) } ; sans fix : information.
 function mt5Diff(rep, since) {
   if (rep.live && rep.from && since < rep.from) since = rep.from;   // historique envoyé par MetaTrader : rien avant sa première date
   const real = S.lots.filter(l => !l.demo), have = new Set(real.map(l => l.ticker));
-  const tk = sym => { if (have.has(sym)) return sym; const b = Core.mt5Ticker(sym); return b; };
+  const tk = sym => mt5Tk(sym, have);
   const out = [], ign = new Set(), used = new Set(), pend = {}, lotSw = new Map(), simRem = {}, cnt = { pxOk: 0, sellOk: 0, buyOk: 0, divOk: 0, opOk: 0, openOk: 0 };
   const dd = (a, b) => Math.abs(Core.days(a, b)), px = (a, b) => Math.abs(a - b) <= Math.max(0.011, b * 0.005);
   const L = id => (st => st.lots.find(l => l.id === id));
@@ -4325,18 +4337,36 @@ function mt5Diff(rep, since) {
   // Photo du compte : devient le rapprochement MT5 du jour.
   if (rep.sum.equity > 0) out.push({ g: 'acct', txt: `Rapprochement du ${fmtDate(D)} : valeur nette ${usd(rep.sum.equity)}${rep.sum.margin != null ? ' · marge ' + usd(rep.sum.margin) : ''}`, on: true,
     fix: st => { st.snapshots = st.snapshots.filter(s => s.date !== D); const mu = rep.sum.margin; st.snapshots.push({ id: uid(), date: D, netValue: rep.sum.equity, marginUsed: mu, marginAvail: mu == null ? null : Core.roundTo(rep.sum.equity - mu, 2), swap: Core.roundTo(rep.open.reduce((a, p) => a + p.swap, 0), 2), src: 'mt5' }); } });
+  // Même action sous deux noms : un symbole MT5 absent du carnet dont les achats et ventes sont ceux d'un ticker du carnet absent de MT5.
+  // Proposé seulement : la correspondance n'est enregistrée qu'au clic sur « Relier ».
+  const al = mt5Alias(), no = new Set(S.settings.mt5AliasNo || []), every = rep.deals.concat(rep.open), inMt = new Set(every.map(x => tk(x.sym)).filter(Boolean));
+  cnt.alias = Object.keys(al).filter(b => every.some(x => Core.mt5Ticker(x.sym) === b)).sort().map(b => [b, al[b]]);
+  for (const b of [...inMt].filter(b => !have.has(b)).sort()) {
+    let best = null;
+    for (const t of [...have].filter(t => !inMt.has(t) && !no.has(b + '>' + t))) {
+      const ls = real.filter(l => l.ticker === t), hit = [];
+      for (const x of rep.deals.filter(x => tk(x.sym) === b)) {
+        const same = (d, q, p) => dd(d, x.date) <= 1 && Math.abs(q - x.vol) < 1e-6 && px(p, x.price);
+        const ok = x.dir === 'in' && x.type === 'buy' ? ls.some(l => same(l.date, l.qty, l.price)) : x.dir === 'out' && x.type === 'sell' && ls.some(l => l.events.some(e => e.type === 'sell' && same(e.date, e.qty, e.price)));
+        if (ok) hit.push((x.dir === 'in' ? 'achat du ' : 'vente du ') + fmtDate(x.date));
+      }
+      if (hit.length && (!best || hit.length > best.hit.length)) best = { t, hit };
+    }
+    if (best) out.push({ g: 'alias', b, t: best.t, txt: `<b>Même action sous deux noms ?</b> ${esc(b)} chez IC Markets a les mêmes opérations que <b>${esc(best.t)}</b> dans le carnet : ${best.hit.slice(0, 4).join(', ')}${best.hit.length > 4 ? '…' : ''} (même quantité, même prix).`,
+      btns: `<span class="row"><button type="button" class="btn sm primary" data-act="mt5-alias" data-b="${esc(b)}" data-t="${esc(best.t)}">Relier ${esc(b)} à ${esc(best.t)}</button><button type="button" class="btn sm" data-act="mt5-alias-no" data-b="${esc(b)}" data-t="${esc(best.t)}">Ce n’est pas la même</button></span>` });
+  }
   return { out, cnt, ign: [...ign].sort(), D };
 }
 // Solde et valeur nette de l'app, comparables à MT5 : cours du rapport pour les positions ouvertes ;
 // le swap des positions ouvertes est dans le flottant MT5, pas dans le solde.
 function mt5AppAcct(st, D, rep) {
-  for (const p of rep.open) { const t = st.lots.some(l => l.ticker === p.sym) ? p.sym : Core.mt5Ticker(p.sym); if (!t || !(p.mkt > 0)) continue;
+  for (const p of rep.open) { const t = st.lots.some(l => l.ticker === p.sym) ? p.sym : mt5Tk(p.sym); if (!t || !(p.mkt > 0)) continue;
     const h = st.prices[t] = (st.prices[t] || []).filter(x => x.date < D); h.push({ date: D, price: p.mkt }); }
   const a = Core.accountState(st, D, 'last');
   return { bal: a.equity - a.unreal - rep.open.reduce((x, p) => x + p.swap, 0), eq: a.equity, margin: a.margin };
 }
 let mt5Cur = null;
-const MT5_G = [['sell', 'Ventes absentes de l’app'], ['buy', 'Achats absents de l’app'], ['div', 'Dividendes'], ['op', 'Autres opérations du compte'], ['fee', 'Commissions réelles'], ['swap', 'Swap réel'], ['open', 'Positions ouvertes'], ['stop', 'Stops (MT5)'], ['px', 'Cours de clôture (MT5)'], ['acct', 'Compte']];
+const MT5_G = [['alias', 'Symboles différents chez IC Markets'], ['sell', 'Ventes absentes de l’app'], ['buy', 'Achats absents de l’app'], ['div', 'Dividendes'], ['op', 'Autres opérations du compte'], ['fee', 'Commissions réelles'], ['swap', 'Swap réel'], ['open', 'Positions ouvertes'], ['stop', 'Stops (MT5)'], ['px', 'Cours de clôture (MT5)'], ['acct', 'Compte']];
 function mt5Render(form) {
   const box = $('#mt5Diff'); if (!box || !mt5Cur) return;
   const since = F(form, 'since') || mt5Since();
@@ -4348,8 +4378,8 @@ function mt5Render(form) {
   const st = JSON.parse(JSON.stringify({ lots: S.lots, flows: S.flows, snapshots: S.snapshots, prices: S.prices, settings: S.settings }));
   for (const i of pick) d.out[i].fix(st);
   const A = mt5AppAcct(st, d.D, rep), c = d.cnt;
-  const ok = { sell: c.sellOk && `${c.sellOk} déjà dans l’app`, buy: c.buyOk && `${c.buyOk} déjà dans l’app`, div: c.divOk && `${c.divOk} déjà dans l’app`, op: c.opOk && `${c.opOk} déjà dans l’app`, open: c.openOk && `${c.openOk} identiques`, stop: c.stopOk && `${c.stopOk} identiques`, px: c.pxOk && `${c.pxOk} cours identiques à MT5 (écart ≤ 0,5 %)` };
-  const row = (x, i) => `<div class="tnr"><span>${x.txt}</span>${x.fix ? `<input type="checkbox" name="mt5i" value="${i}" ${mt5Cur.off.has(i) ? '' : 'checked'} aria-label="Appliquer">` : x.lot ? `<button type="button" class="btn sm" data-act="open-lot" data-lot="${x.lot}">Voir</button>` : '<small>à vérifier</small>'}</div>`;
+  const ok = { sell: c.sellOk && `${c.sellOk} déjà dans l’app`, buy: c.buyOk && `${c.buyOk} déjà dans l’app`, div: c.divOk && `${c.divOk} déjà dans l’app`, op: c.opOk && `${c.opOk} déjà dans l’app`, open: c.openOk && `${c.openOk} identiques`, stop: c.stopOk && `${c.stopOk} identiques`, px: c.pxOk && `${c.pxOk} cours identiques à MT5 (écart ≤ 0,5 %)`, alias: c.alias && c.alias.length && c.alias.map(([b, t]) => `<b>${esc(t)}</b> = ${esc(b)} chez IC Markets`).join(' · ') + ' : relié' };
+  const row = (x, i) => `<div class="tnr${x.btns ? ' wrapr' : ''}"><span>${x.txt}</span>${x.btns ? x.btns : x.fix ? `<input type="checkbox" name="mt5i" value="${i}" ${mt5Cur.off.has(i) ? '' : 'checked'} aria-label="Appliquer">` : x.lot ? `<button type="button" class="btn sm" data-act="open-lot" data-lot="${x.lot}">Voir</button>` : '<small>à vérifier</small>'}</div>`;
   const gap = (a, b) => Math.abs(a - b) < 0.015 ? '<span class="pill win">ok</span>' : `<span class="pill warn">écart ${usd(a - b, true)}</span>`;
   box.innerHTML = MT5_G.map(([g, lab]) => { const xs = d.out.map((x, i) => [x, i]).filter(([x]) => x.g === g); if (!xs.length && !ok[g]) return '';
       return `<h3>${lab} <small>· ${xs.length ? xs.length + ' à voir' : 'rien à faire'}</small></h3>${ok[g] ? `<div class="tnr"><span>${ok[g]}</span><span class="pill win">ok</span></div>` : ''}${xs.map(([x, i]) => row(x, i)).join('')}`; }).join('')
@@ -4777,6 +4807,20 @@ document.addEventListener('click', e => {
     case 'add-catchup': sheetCatchup(); break;
     case 'mt5-import': sheetMt5(); break;
     case 'mt5-live': { const r = mt5LiveRep(mt5Data()); if (r) sheetMt5Diff(r); else toast('Pas encore de données de MetaTrader'); break; }
+    case 'mt5-alias': case 'mt5-alias-no': {
+      const bb = b.dataset.b, tt = b.dataset.t; if (!bb || !tt) break;
+      if (a === 'mt5-alias') { S.settings.mt5Alias = Object.assign({}, S.settings.mt5Alias, { [bb]: tt }); S.settings.mt5AliasNo = (S.settings.mt5AliasNo || []).filter(x => x !== bb + '>' + tt); }
+      else S.settings.mt5AliasNo = [...new Set([...(S.settings.mt5AliasNo || []), bb + '>' + tt])];
+      save(a === 'mt5-alias' ? `${bb} (MetaTrader) relié à ${tt}` : `${bb} et ${tt} gardés séparés`);
+      if (mt5Cur && $('#mt5Diff')) { mt5Cur.since = null; mt5Render($('#sheetForm')); }
+      break; }
+    case 'mt5-alias-del': { const m = Object.assign({}, S.settings.mt5Alias); delete m[b.dataset.b]; S.settings.mt5Alias = m; save(b.dataset.b + ' : correspondance retirée'); break; }
+    case 'mt5-alias-add': {
+      const raw = id => String(($('#' + id) || {}).value || '').trim().toUpperCase(), okS = x => /^[A-Z0-9][A-Z0-9.\-]{0,11}$/.test(x);
+      const bb = Core.mt5Ticker(raw('m5aB')) || raw('m5aB'), tt = raw('m5aT');
+      if (!okS(bb) || !okS(tt) || bb === tt) { toast('Indiquez le symbole de MetaTrader et le ticker du carnet, par exemple MVRS et META'); break; }
+      S.settings.mt5Alias = Object.assign({}, S.settings.mt5Alias, { [bb]: tt }); S.settings.mt5AliasNo = (S.settings.mt5AliasNo || []).filter(x => x !== bb + '>' + tt);
+      save(`${bb} (MetaTrader) relié à ${tt}`); break; }
     case 'mt5-copy-token': copyText(Store.cfg && Store.cfg.token, 'Jeton GitHub'); break;
     case 'mt5-copy-ntfy': copyText(S.settings.ntfy && S.settings.ntfy.topic, 'Canal ntfy'); break;
     case 'add-snap': sheetSnap(); break;
