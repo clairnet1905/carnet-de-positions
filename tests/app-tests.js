@@ -463,7 +463,36 @@ window.__appTests = async function () {
       nyTick(nyToMs('2026-12-08', 15 * 60 + 57)); if (b.hidden || !/Ordres fermés chez IC Markets depuis 21:55/.test(b.textContent) || !/fermés/.test(el.textContent)) bad.push('15:57 : ' + b.textContent);
       nyTick(nyToMs('2026-12-08', 14 * 60)); if (!b.hidden || el.dataset.cut !== '' || el.querySelector('.nyx').textContent) bad.push('14:00 : bandeau ou pastille encore en alerte');
       sheetMarket(); await wait(20); const txt = $('#sheetBody').textContent; closeSheet();
-      if (!/Derniers ordres IC Markets/.test(txt) || !/\(15:54 NY\)/.test(txt) || !/valeur par défaut/.test(txt)) bad.push('fiche : ' + txt.slice(0, 160));
+      if (!/Ordres IC Markets/.test(txt) || !/– 15:54 NY\)/.test(txt) || !/valeurs par défaut/.test(txt)) bad.push('fiche : ' + txt.slice(0, 160));
+    } finally { Radar.mt5 = keep; nyTick(); }
+    return bad.length ? bad.join(' | ') : true;
+  });
+
+  await t('Ouverture des ordres IC Markets : 5 min après la cloche, pastille, fiche, heure d’été décalée, bandeau après la coupure, écart lu dans MetaTrader', async () => {
+    const bad = [], c = (d, h, m) => nyClock(nyToMs(d, h * 60 + m)), keep = Radar.mt5;
+    try {
+      Radar.mt5 = null;
+      const o = orderOpen(); if (o.gap !== 5 || o.src !== 'def') bad.push('défaut : ' + JSON.stringify(o));
+      const a = c('2026-12-08', 9, 12); if (a.pre || !/^Ouverture dans 18 min \(15:30 à Paris\) · premiers ordres IC Markets 15:35$/.test(a.msg)) bad.push('09:12 : ' + a.msg);
+      const p = c('2026-12-08', 9, 32); if (!p.pre || p.pre.left !== 3 || p.pre.at !== '15:35' || p.st !== 'open' || p.msg !== 'Séance ouverte · IC Markets accepte les ordres dans 3 min (15:35 à Paris) · clôture dans 6 h 28 (22:00 à Paris)') bad.push('09:32 : ' + JSON.stringify(p.pre) + ' ' + p.msg);
+      const q = c('2026-12-08', 9, 36); if (q.pre || !/^Séance ouverte · derniers ordres dans 6 h 19 \(21:54 à Paris\)/.test(q.msg)) bad.push('09:36 : ' + q.msg);
+      if (!c('2026-11-27', 9, 31).pre) bad.push('séance courte sans attente à l’ouverture');
+      if (!/premiers ordres IC Markets 14:35/.test(c('2026-03-10', 9, 0).msg)) bad.push('heure d’été décalée : ' + c('2026-03-10', 9, 0).msg);
+      const dst = nyEvents('2026-11-09', 365).find(e => e.k === 'hr'); if (!dst || !/ouverture 14:30 à Paris · ordres 14:35/.test(dst.sub)) bad.push('ligne heure d’été : ' + (dst && dst.sub));
+      const x = c('2026-12-08', 15, 57); if (!x.cut || x.cut.next !== 'demain' || x.cut.nextAt !== '15:35' || !/attendra demain : ordres possibles dès 15:35\./.test(cutBanHtml(x.cut, 0, 0))) bad.push('coupure du mardi : ' + JSON.stringify(x.cut));
+      const f = c('2026-12-11', 15, 57); if (!f.cut || !/attendra lun\. 14 déc\. : ordres possibles dès 15:35/.test(cutBanHtml(f.cut, 0, 0))) bad.push('coupure du vendredi : ' + JSON.stringify(f.cut));
+      S.lots = [lot()]; S.prices.AAA = [{ date: days(1)[0], price: 85 }]; tab = 'dash'; render();
+      const el = document.getElementById('nyc'), b = document.getElementById('cutban'); if (!el || !b) return 'pastille ou bandeau absents';
+      nyTick(nyToMs('2026-12-08', 9 * 60 + 32));
+      if (el.dataset.cut !== 'pre' || !/ordres dans 3 min/.test(el.textContent) || !b.hidden) bad.push('pastille 09:32 : ' + el.dataset.cut + ' ' + el.textContent + ' / bandeau ' + (b.hidden ? 'caché' : 'visible'));
+      nyTick(nyToMs('2026-12-08', 9 * 60 + 36)); if (el.dataset.cut !== '' || el.querySelector('.nyx').textContent) bad.push('pastille 09:36 : ' + el.dataset.cut + ' ' + el.textContent);
+      Radar.mt5 = { sent: 1, gen: { date: '2026-12-08', time: '15:51:06' }, sum: {}, sess: { sym: 'COST.NAS', from: '16:35', to: '22:55', off: 7200 } };
+      const m = orderOpen(), k = orderCut(); if (m.gap !== 5 || m.src !== 'mt5' || k.gap !== 5 || k.src !== 'mt5') bad.push('valeurs réelles de MT5 : ' + JSON.stringify([m, k]));
+      sheetMarket(); await wait(20); const txt = $('#sheetBody').textContent; closeSheet();
+      if (!/Ordres IC Markets\d\d:35 – \d\d:54 à Paris \(09:35 – 15:54 NY\)/.test(txt) || !/Ouverture 5 min après la cloche, coupure 5 min avant la clôture, lues dans MetaTrader\./.test(txt)) bad.push('fiche : ' + txt.slice(0, 240));
+      Radar.mt5.sess.from = '16:40'; if (orderOpen().gap !== 10 || c('2026-12-08', 9, 32).pre.left !== 8) bad.push('écart MT5 de 10 min');
+      Radar.mt5.sess.from = '15:00'; if (orderOpen().gap !== 5 || orderOpen().src !== 'def') bad.push('écart aberrant non ignoré');
+      Radar.mt5.sess.from = '16:30'; if (orderOpen().gap !== 0 || c('2026-12-08', 9, 30).pre || /premiers ordres/.test(c('2026-12-08', 9, 12).msg)) bad.push('ouverture à la cloche');
     } finally { Radar.mt5 = keep; nyTick(); }
     return bad.length ? bad.join(' | ') : true;
   });
