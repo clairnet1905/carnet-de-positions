@@ -260,6 +260,35 @@ function unpackHist(p) {
   }
   return { bars, n: p.n, full: p.full || 0, last: bars.length ? bars[bars.length - 1][0] : '', ohlc };
 }
+// Compte MT5 en direct : programme CarnetSync dans MetaTrader (lecture seule, mt5/CarnetSync.mq5) → Gist « carnet-mt5.json ».
+// Relu toutes les 5 minutes ; sans Gist MT5, nouvelle recherche toutes les 30 minutes au plus.
+const MT5_LIVE_KEY = 'carnet-positions:mt5-live', MT5_FILE = 'carnet-mt5.json';
+const mt5Data = () => Radar.mt5 || (Radar.mt5 = readJSON(MT5_LIVE_KEY, null));
+async function pullMt5(force) {
+  mt5Data();
+  if (!Store.cfg || Store.mt5Busy) return;
+  const wait = Store.cfg.mt5Id ? 300000 : 1800000;
+  if (!force && Date.now() - (Store.mt5Check || 0) < wait) return;
+  Store.mt5Busy = true; Store.mt5Check = Date.now();
+  try {
+    if (!Store.cfg.mt5Id) {
+      for (let page = 1; page <= 10 && !Store.cfg.mt5Id; page++) {
+        const list = await gh('/gists?per_page=100&page=' + page);
+        const g = list.find(x => x.files && x.files[MT5_FILE]);
+        if (g) { Store.cfg.mt5Id = g.id; writeJSON(SYNC_KEY, Store.cfg); }
+        if (list.length < 100) break;
+      }
+      if (!Store.cfg.mt5Id) return;
+    }
+    const g = await gh('/gists/' + Store.cfg.mt5Id), f = g.files && g.files[MT5_FILE];
+    if (!f) { delete Store.cfg.mt5Id; writeJSON(SYNC_KEY, Store.cfg); return; }
+    const M = JSON.parse(f.truncated || f.content == null ? await (await fetch(f.raw_url, { cache: 'no-store' })).text() : f.content);
+    if (M && M.sent && M.sum && (!Radar.mt5 || M.sent !== Radar.mt5.sent)) {
+      Radar.mt5 = M; writeJSON(MT5_LIVE_KEY, M);
+      if (!mt5AutoSnap(M) && (tab === 'dash' || tab === 'set')) render();
+    }
+  } catch (e) { /* hors ligne : on réessaiera */ } finally { Store.mt5Busy = false; }
+}
 // VIX et taux à 10 ans en séance : robot macro.yml (CBOE, différé 15 min) dans son propre Gist « carnet-macro.json ».
 // Relu toutes les 5 minutes pendant la séance, toutes les heures sinon. Petit fichier : rien à voir avec le radar.
 const MACRO_KEY = 'carnet-positions:macro-live', MACRO_FILE = 'carnet-macro.json';
