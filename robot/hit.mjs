@@ -1,10 +1,9 @@
 // Stop touché à la clôture : notification du robot du soir (ntfy et notifications de l'app), selon l'unité d'entrée de la position
 // (la plus longue de ses SMA : M, sinon S, sinon J), comme « Sous le stop » dans Ce soir.
-//   J : chaque clôture sous le stop.
-//   S : la dernière séance de la semaine compte ; la veille, un avertissement ; plus tôt dans la semaine, un seul message « on attend ».
-//   M : la dernière séance du mois compte ; dans les 7 derniers jours, un avertissement ; plus tôt dans le mois, un seul message « on attend ».
+// Seulement le soir où la clôture compte : J chaque séance, S la dernière séance de la semaine, M la dernière du mois.
+// Les autres soirs, rien (pas de message « on attend »). Une position déjà vendue ce soir dans MetaTrader n'est pas signalée.
 // Cours des actions seulement : ni montant du compte, ni quantité. Rien n'est jamais vendu par le robot.
-import { addDays, days } from './sma.mjs';
+import { addDays } from './sma.mjs';
 
 const wdOf = d => new Date(d + 'T12:00:00Z').getUTCDay();
 // Jours fériés et séances courtes de la Bourse de New York (même calcul que l'app : nyHolidays dans carnet/app.js).
@@ -44,37 +43,41 @@ const WD = ['dim.', 'lun.', 'mar.', 'mer.', 'jeu.', 'ven.', 'sam.'];
 const TFL = { D: 'J', W: 'S', M: 'M' }, CL = { D: 'clôture', W: 'clôture hebdo', M: 'clôture mensuelle' };
 const fr = x => x.toLocaleString('fr-FR', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 const dayLbl = (d, ref) => d === addDays(ref, 1) ? 'demain' : `${WD[wdOf(d)]} ${d.slice(8)}/${d.slice(5, 7)}`;
-// Écart d'IC Markets : premiers ordres 5 min après l'ouverture, derniers 5 min avant la clôture (valeurs lues dans MetaTrader par l'app).
-const OPEN_NY = 570 + 5, CUT_NY = d => (nyHol(+d.slice(0, 4)).early.has(d) ? 780 : 960) - 6;
+// Écart d'IC Markets : premiers ordres 5 min après l'ouverture (valeur lue dans MetaTrader par l'app).
+const OPEN_NY = 570 + 5;
 
 // lastPx(ticker) : { date, price } de la dernière clôture connue. notified : clés déjà envoyées (R.notified).
-// Rend les notifications à envoyer et les clés à mémoriser après envoi.
-export function hitCheck(S, lastPx, ls, notified) {
+// sold : tickers vendus ce soir dans MetaTrader et plus ouverts (voir mt5Sold). Rend les notifications et les clés à mémoriser après envoi.
+export function hitCheck(S, lastPx, ls, notified, sold) {
   const out = { payloads: [], keys: [] };
   if (!S.settings || S.settings.pushHit === false) return out;
   const rem = l => l.qty - (l.events || []).filter(e => e.type === 'sell').reduce((a, e) => a + e.qty, 0);
   const by = new Map();
   for (const l of S.lots || []) if (!l.demo && rem(l) > 1e-9) (by.get(l.ticker) || by.set(l.ticker, []).get(l.ticker)).push(l);
-  const now = [], later = [];
+  const now = [];
   for (const [t, L] of [...by].sort((a, b) => a[0] < b[0] ? -1 : 1)) {
+    if (sold && sold.has(String(t).toUpperCase())) continue;
     const px = lastPx(t); if (!px || px.date !== ls || !(px.price > 0)) continue;   // seulement la clôture de ce soir
     const st = Math.max(0, ...L.map(l => l.stopCurrent > 0 && px.price <= l.stopCurrent ? l.stopCurrent : 0)); if (!st) continue;
     const u = L.flatMap(l => l.smas || []).map(k => String(k).split('|')[0]), tf = u.includes('M') ? 'M' : u.includes('W') ? 'W' : 'D';
-    const due = stopDue(tf, ls), head = `${t} ${TFL[tf]} · `;
-    if (due === ls) {
-      const key = `hit|${t}|${ls}`; if (notified[key]) continue;
-      now.push(`${head}${CL[tf]} ${fr(px.price)} sous ${fr(st)}`); out.keys.push(key);
-    } else {
-      const soon = tf === 'W' ? nextOpen(ls) === due : days(ls, due) <= 7, key = `hit${soon ? 's' : 'w'}|${t}|${due}`;
-      if (notified[key]) continue;
-      later.push(`${head}${fr(px.price)} sous ${fr(st)} · ${CL[tf]} ${dayLbl(due, ls)}${soon ? ` : décidez avant ${parisAt(due, CUT_NY(due))}` : ''}`); out.keys.push(key);
-    }
+    const key = `hit|${t}|${ls}`;
+    if (stopDue(tf, ls) !== ls || notified[key]) continue;   // la clôture de ce soir ne compte pas pour cette unité
+    now.push(`${t} ${TFL[tf]} · ${CL[tf]} ${fr(px.price)} sous ${fr(st)}`); out.keys.push(key);
   }
   if (now.length) {
     const nx = nextOpen(ls);
     out.payloads.push({ title: `Stop touché à la clôture · ${now.length}`, body: now.slice(0, 8).join('\n') + (now.length > 8 ? `\n+ ${now.length - 8} autre(s) dans l’app` : '')
       + `\nPas encore vendu ? Ordres possibles ${dayLbl(nx, ls)} dès ${parisAt(nx, OPEN_NY)}.`, tag: 'hitnow-' + ls, url: './#dash', badge: now.length });
   }
-  if (later.length) out.payloads.push({ title: 'Sous le stop · on attend la clôture', body: later.slice(0, 8).join('\n') + (later.length > 8 ? `\n+ ${later.length - 8} autre(s) dans l’app` : '') + '\nRien à faire ce soir.', tag: 'hitwait-' + ls, url: './#dash' });
+  return out;
+}
+// Positions vendues ce soir dans MetaTrader (CarnetSync) : une vente du jour et plus aucune position ouverte sur le symbole.
+// Données de moins de 12 heures seulement ; sinon rien n'est écarté (mieux vaut une alerte de trop qu'une alerte manquée).
+export function mt5Sold(M, ls, alias, nowMs) {
+  const out = new Set();
+  if (!M || !Array.isArray(M.open) || !(M.sent * 1000 > (nowMs || Date.now()) - 12 * 3600e3)) return out;
+  const tk = s => { const b = String(s || '').split('.')[0].toUpperCase(); return (alias || {})[b] || b; };
+  const open = new Set(M.open.map(o => tk(o.sym)));
+  for (const d of M.deals || []) if (d.type === 'sell' && d.dir === 'out' && d.date === ls && !open.has(tk(d.sym))) out.add(tk(d.sym));
   return out;
 }

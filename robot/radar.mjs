@@ -8,7 +8,8 @@ import { addDays, days, lastSession, prevWeekday, nextWeekday, weekKey, barsNeed
 import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
 import { riskCheck } from './risk.mjs';
-import { hitCheck } from './hit.mjs';
+import { hitCheck, mt5Sold } from './hit.mjs';
+import { digest } from './notify.mjs';
 import { fetchEU, mergeEU, euroClosed, EU_FILE } from './eod.mjs';
 import { labUnit, labCombo, packUnit, doneBars, LAB_PERIODS, LAB_MIN_TRADES } from './labsma.mjs';
 
@@ -34,7 +35,7 @@ async function findGists() {
   const found = {};
   for (let page = 1; page <= 10; page++) {
     const list = await gh('/gists?per_page=100&page=' + page);
-    for (const g of list) { if (g.files[STATE_FILE] && !found.main) found.main = g.id; if (g.files[RADAR_FILE] && !found.radar) found.radar = g.id; }
+    for (const g of list) { if (g.files[STATE_FILE] && !found.main) found.main = g.id; if (g.files[RADAR_FILE] && !found.radar) found.radar = g.id; if (g.files['carnet-mt5.json'] && !found.mt5) found.mt5 = g.id; }
     if (list.length < 100) break;
   }
   return found;
@@ -285,8 +286,14 @@ if (!first) {
     const e = ((EU && EU.px && EU.px[t]) || []).map(x => ({ date: x[0], price: x[1] })), p = ((S.prices || {})[t] || []).map(x => ({ date: x.date, price: x.price }));
     return e.concat(p).sort((a, b) => a.date < b.date ? -1 : a.date > b.date ? 1 : 0).pop() || null;
   };
-  try { const hc = hitCheck(S, lastPx, ls, R.notified); payloads.push(...hc.payloads); extra.push(...hc.keys); if (hc.keys.length) log(`Sous le stop : ${hc.keys.map(k => k.split('|')[1]).join(', ')}`); }
-  catch (e) { log('Stop touché : ' + e.message); }
+  // Positions déjà vendues ce soir dans MetaTrader (CarnetSync, Gist « carnet-mt5.json ») : pas de « Stop touché » pour elles.
+  let sold = new Set();
+  if (ids.mt5) try { sold = mt5Sold(JSON.parse(await fileText((await gh('/gists/' + ids.mt5)).files['carnet-mt5.json'])), ls, S.settings.mt5Alias); }
+  catch (e) { log('MetaTrader (ventes du soir) illisible : ' + e.message); }
+  try {
+    const hc = hitCheck(S, lastPx, ls, R.notified, sold); payloads.push(...hc.payloads); extra.push(...hc.keys);
+    if (hc.keys.length || sold.size) log(`Stop touché : ${hc.keys.map(k => k.split('|')[1]).join(', ') || 'aucun'}${sold.size ? ` · déjà vendu(s) dans MetaTrader : ${[...sold].join(', ')}` : ''}`);
+  } catch (e) { log('Stop touché : ' + e.message); }
 }
 // Résultats : positions ouvertes qui publient d'ici le prochain jour de bourse (week-end compris le vendredi).
 if (S.settings.pushEarn !== false && FINNHUB_KEY && openT.length) {
@@ -341,7 +348,7 @@ if (TEST_PUSH === 'true') payloads.push({ title: 'Carnet de positions', body: `N
 if (payloads.length && subs.length && pub && VAPID_PRIVATE_KEY) {
   const webpush = (await import('web-push')).default;
   webpush.setVapidDetails(SITE, pub, VAPID_PRIVATE_KEY);
-  for (const p of payloads) for (const sub of subs) {
+  for (const p of digest(payloads, false, ls)) for (const sub of subs) {
     try { await webpush.sendNotification({ endpoint: sub.endpoint, keys: sub.keys }, JSON.stringify(p), { TTL: 86400, urgency: 'high' }); sent++; }
     catch (e) { log(`Envoi refusé (${sub.label || 'appareil'}) : ${e.statusCode || e.message}`); if (e.statusCode === 404 || e.statusCode === 410) dead.push(sub.id); }
   }
@@ -349,15 +356,17 @@ if (payloads.length && subs.length && pub && VAPID_PRIVATE_KEY) {
 // ntfy (app gratuite, sans compte) : mêmes messages, sans les montants du compte (champ nb). Le nom du canal n'est jamais écrit dans le journal.
 const NT = S.settings.ntfy || {};
 if (payloads.length && NT.on && /^[A-Za-z0-9_-]{12,64}$/.test(NT.topic || '')) {
+  // Un seul message le soir (voir notify.mjs), sans les montants du compte.
+  const out = digest(payloads, true, ls);
   let ok = 0;
-  for (const p of payloads) {
+  for (const p of out) {
     try {
       const r = await fetch('https://ntfy.sh/', { method: 'POST', signal: AbortSignal.timeout(15000), headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ topic: NT.topic, title: p.title, message: p.nb || p.body, click: new URL(p.url || './', SITE).href, priority: /^(risk|stops|hitnow)/.test(p.tag || '') ? 4 : 3 }) });
+        body: JSON.stringify({ topic: NT.topic, title: p.title, message: p.body, click: new URL(p.url || './', SITE).href, priority: p.hot || /^(risk|stops)-/.test(p.tag || '') ? 4 : 3 }) });
       if (r.ok) ok++; else log('ntfy refusé : ' + r.status);
     } catch (e) { log('ntfy : ' + e.message); }
   }
-  log(`ntfy : ${ok}/${payloads.length} notification(s) envoyée(s)`);
+  log(`ntfy : ${ok}/${out.length} message(s) envoyé(s) pour ${payloads.length} notification(s)`);
 }
 for (const x of sig) R.notified[x.key] = ls;
 for (const k of extra) R.notified[k] = ls;
