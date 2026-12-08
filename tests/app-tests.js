@@ -982,18 +982,18 @@ window.__appTests = async function () {
     return bad.length ? bad.join(' | ') : true;
   });
 
-  await t('CarnetSync : liste des stops dans le Gist MetaTrader (symbole IC Markets, unité, jours fériés), réécrite seulement si elle change ; cases « Sous le stop » dans Réglages', async () => {
+  await t('CarnetSync : liste des stops dans le Gist MetaTrader (symbole IC Markets, unité, jours fériés, rappel), réécrite seulement si elle change ; cases « Sous le stop » dans Réglages', async () => {
     const bad = [], keep = { cfg: Store.cfg, fetch: window.fetch, mt5: Radar.mt5, ntfy: S.settings.ntfy }, calls = [];
     let box = null;
     try {
-      S.settings.mt5Alias = { MVRS: 'META' }; delete S.settings.mt5Hit; delete S.settings.pushHit;
+      S.settings.mt5Alias = { MVRS: 'META' }; delete S.settings.mt5Hit; delete S.settings.pushHit; delete S.settings.cutRemind;
       const closed = lot({ ticker: 'AMD', stopCurrent: 120 }); closed.events.push({ id: 'x', type: 'sell', date: days(5)[4], qty: 10, price: 130, fee: 0 });
       S.lots = [lot({ ticker: 'META', stopCurrent: 600, smas: ['W|13'] }), lot({ ticker: 'META', stopCurrent: 610.5, smas: ['D|50'] }), lot({ ticker: 'NVDA', stopCurrent: 170, smas: ['D|200'] }), closed, lot({ ticker: 'EL', stopCurrent: 0 })];
-      const L = stopsTxt().trim().split('\n'), hol = L[2].split(' ').slice(1);
-      if (L[0] !== 'carnet-stops 1' || L[1] !== 'on 1') bad.push('en-tête : ' + L.slice(0, 2).join(' / '));
-      if (hol[0] === undefined || L[2].indexOf('hol ') !== 0 || hol.length < 9 || hol.some(d => d < todayISO() || !nyHolidays(+d.slice(0, 4)).H[d])) bad.push('fériés : ' + L[2]);
-      if (!/^early( \d{4}-\d\d-\d\d)+$/.test(L[3])) bad.push('séances courtes : ' + L[3]);
-      if (L.slice(4).join(' / ') !== 'MVRS META 610.5 W / NVDA NVDA 170 D') bad.push('stops : ' + L.slice(4).join(' / '));
+      const L = stopsTxt().trim().split('\n'), hol = L[3].split(' ').slice(1);
+      if (L[0] !== 'carnet-stops 1' || L[1] !== 'on 1' || L[2] !== 'rem 0') bad.push('en-tête : ' + L.slice(0, 3).join(' / '));
+      if (hol[0] === undefined || L[3].indexOf('hol ') !== 0 || hol.length < 9 || hol.some(d => d < todayISO() || !nyHolidays(+d.slice(0, 4)).H[d])) bad.push('fériés : ' + L[3]);
+      if (!/^early( \d{4}-\d\d-\d\d)+$/.test(L[4])) bad.push('séances courtes : ' + L[4]);
+      if (L.slice(5).join(' / ') !== 'MVRS META 610.5 W / NVDA NVDA 170 D') bad.push('stops : ' + L.slice(5).join(' / '));
       if (/\$|AMD|EL /.test(L.join(' '))) bad.push('contenu en trop : ' + L.join(' / '));
       S.settings.mt5Hit = false; if (stopsTxt().split('\n')[1] !== 'on 0') bad.push('alerte désactivée non transmise');
       delete S.settings.mt5Hit;
@@ -1010,16 +1010,18 @@ window.__appTests = async function () {
       Store.cfg = keep.cfg; window.fetch = keep.fetch;
       // Réglages › Notifications ntfy : deux cases cochées par défaut, état de CarnetSync
       S.settings.ntfy = { topic: 'carnet-testtesttest', on: true };
-      Radar.mt5 = { sum: { balance: 1 }, sent: 1, ver: '1.03', stops: 2 };
+      Radar.mt5 = { sum: { balance: 1 }, sent: 1, ver: '1.04', stops: 2 };
       box = document.createElement('div'); box.innerHTML = ntfyCard(); document.body.appendChild(box);
-      const hit = box.querySelector('[data-k="pushHit"]'), m5 = box.querySelector('[data-k="mt5Hit"]');
-      if (!hit || !hit.checked || !m5 || !m5.checked) bad.push('cases : ' + [!!hit, hit && hit.checked, !!m5, m5 && m5.checked]);
-      if (!/CarnetSync 1\.03 : 2 stop\(s\) lus/.test(box.textContent)) bad.push('état CarnetSync : ' + (box.querySelector('#mt5hit') || box).textContent.slice(0, 120));
+      const hit = box.querySelector('[data-k="pushHit"]'), m5 = box.querySelector('[data-k="mt5Hit"]'), rem = box.querySelector('[data-k="cutRemind"]');
+      if (!hit || !hit.checked || !m5 || !m5.checked || !rem || rem.checked) bad.push('cases : ' + [!!hit, hit && hit.checked, !!m5, m5 && m5.checked, !!rem, rem && rem.checked]);
+      if (!/CarnetSync 1\.04 : 2 stop\(s\) lus/.test(box.textContent) || !/un seul message qui regroupe tout/.test(box.textContent)) bad.push('état CarnetSync : ' + (box.querySelector('#mt5hit') || box).textContent.slice(0, 120));
       if (m5) { m5.click(); await wait(10); }
       if (S.settings.mt5Hit !== false || stopsTxt().split('\n')[1] !== 'on 0') bad.push('case avant la coupure : ' + S.settings.mt5Hit);
-      Radar.mt5 = { sum: { balance: 1 }, sent: 1 };
-      if (!/à mettre à jour \(version 1\.03\)/.test(mt5HitHint())) bad.push('ancienne version : ' + mt5HitHint().slice(0, 80));
-    } finally { Store.cfg = keep.cfg; window.fetch = keep.fetch; Radar.mt5 = keep.mt5; S.settings.ntfy = keep.ntfy; delete S.settings.mt5Hit; localStorage.removeItem(STOPS_KEY); if (box) box.remove(); }
+      if (rem) { rem.click(); await wait(10); }
+      if (S.settings.cutRemind !== true || stopsTxt().split('\n')[2] !== 'rem 1') bad.push('case rappel sans stop : ' + S.settings.cutRemind);
+      Radar.mt5 = { sum: { balance: 1 }, sent: 1, ver: '1.03' };
+      if (!/à mettre à jour \(version 1\.04, installée : 1\.03\)/.test(mt5HitHint())) bad.push('ancienne version : ' + mt5HitHint().slice(0, 100));
+    } finally { Store.cfg = keep.cfg; window.fetch = keep.fetch; Radar.mt5 = keep.mt5; S.settings.ntfy = keep.ntfy; delete S.settings.mt5Hit; delete S.settings.cutRemind; localStorage.removeItem(STOPS_KEY); if (box) box.remove(); }
     return bad.length ? bad.join(' | ') : true;
   });
 

@@ -44,29 +44,44 @@ results.push(...ctx.__r.map(r => ({ ...r, name: 'Moteur · ' + r.name })));
   results.push({ name: 'Robot · bougies gardées et relues sans perte', ok, msg: ok ? '' : JSON.stringify(u.bars) });
 }
 
-// 1 quater. Robot : « Stop touché » au rythme de l'unité d'entrée (J chaque soir, S fin de semaine, M fin de mois), jours fériés NYSE compris.
+// 1 quater. Robot : « Stop touché » seulement le soir où la clôture compte (J chaque soir, S fin de semaine, M fin de mois), jours fériés NYSE
+// compris ; rien pour une position déjà vendue dans MetaTrader ; un seul message le soir.
 {
-  const { hitCheck, stopDue, parisAt } = await import('../robot/hit.mjs');
+  const { hitCheck, mt5Sold, stopDue, parisAt } = await import('../robot/hit.mjs');
+  const { digest } = await import('../robot/notify.mjs');
   const lot = (t, stopCurrent, smas) => ({ id: t, ticker: t, qty: 1, stopCurrent, smas, events: [] });
   const S = { settings: {}, lots: [lot('AMD', 135, ['D|50']), lot('NVDA', 175, ['W|13', 'D|200']), lot('TSLA', 245, ['M|10']), lot('OK', 10, [])] };
   const px = d => t => ({ date: d, price: { AMD: 132.4, NVDA: 171.2, TSLA: 241.3, OK: 50 }[t] });
-  const run = (d, n) => { const r = hitCheck(S, px(d), d, n || {}); return { r, txt: r.payloads.map(p => p.title + '\n' + p.body).join('\n\n') }; };
+  const run = (d, n, sold) => { const r = hitCheck(S, px(d), d, n || {}, sold); return { r, txt: r.payloads.map(p => p.title + '\n' + p.body).join('\n\n') }; };
   const t1 = (name, fn) => { try { const r = fn(); results.push({ name: 'Robot · ' + name, ok: r === true, msg: r === true ? '' : String(r) }); } catch (e) { results.push({ name: 'Robot · ' + name, ok: false, msg: 'erreur : ' + e.message }); } };
-  t1('stop touché : J à la clôture du soir, S et M en attente (un seul message), sans montant', () => { const { r, txt } = run('2026-12-08');
-    return r.payloads.length === 2 && /Stop touché à la clôture · 1\nAMD J · clôture 132,40 sous 135,00\nPas encore vendu \? Ordres possibles demain dès 15:35\./.test(txt)
-      && /NVDA S · 171,20 sous 175,00 · clôture hebdo ven\. 11\/12\n/.test(txt) && /TSLA M · 241,30 sous 245,00 · clôture mensuelle jeu\. 31\/12\nRien à faire ce soir/.test(txt) && !/\$|OK /.test(txt)
-      && r.payloads[0].tag === 'hitnow-2026-12-08' ? true : txt; });
-  t1('stop touché : la veille de la clôture hebdo, puis le vendredi (ordres lundi)', () => { const a = run('2026-12-10').txt, b = run('2026-12-11').txt;
-    return /NVDA S · 171,20 sous 175,00 · clôture hebdo demain : décidez avant 21:54/.test(a) && /Stop touché à la clôture · 2\nAMD J · clôture 132,40 sous 135,00\nNVDA S · clôture hebdo 171,20 sous 175,00\nPas encore vendu \? Ordres possibles lun\. 14\/12 dès 15:35/.test(b) ? true : a + ' || ' + b; });
-  t1('stop touché : Noël et Nouvel An (semaine courte, mois qui finit le 31, reprise le 4 janvier)', () => { const a = run('2026-12-24').txt, b = run('2026-12-31').txt;
-    return /NVDA S · clôture hebdo/.test(a) && /lun\. 28\/12 dès 15:35/.test(a) && /TSLA M · 241,30 sous 245,00 · clôture mensuelle jeu\. 31\/12 : décidez avant 21:54/.test(a)
+  t1('stop touché : J chaque soir, rien pour S et M en milieu de semaine ou de mois, sans montant', () => { const { r, txt } = run('2026-12-08'), th = run('2026-12-10').txt;
+    return r.payloads.length === 1 && txt === 'Stop touché à la clôture · 1\nAMD J · clôture 132,40 sous 135,00\nPas encore vendu ? Ordres possibles demain dès 15:35.'
+      && r.payloads[0].tag === 'hitnow-2026-12-08' && !/NVDA|TSLA/.test(th) ? true : txt + ' || ' + th; });
+  t1('stop touché : S le vendredi (ordres lundi), M le dernier jour de cotation', () => { const a = run('2026-12-11').txt, b = run('2026-12-31').txt;
+    return /Stop touché à la clôture · 2\nAMD J · clôture 132,40 sous 135,00\nNVDA S · clôture hebdo 171,20 sous 175,00\nPas encore vendu \? Ordres possibles lun\. 14\/12 dès 15:35/.test(a) && !/TSLA/.test(a)
       && /Stop touché à la clôture · 3/.test(b) && /TSLA M · clôture mensuelle 241,30 sous 245,00/.test(b) && /lun\. 04\/01 dès 15:35/.test(b) ? true : a + ' || ' + b; });
-  t1('stop touché : vendredi saint, séance courte, heure d’été décalée', () => [stopDue('W', '2027-03-22'), stopDue('M', '2027-01-25'), parisAt('2027-03-15', 575), parisAt('2026-11-27', 774)].join() === '2027-03-25,2027-01-29,14:35,18:54' ? true
-    : [stopDue('W', '2027-03-22'), stopDue('M', '2027-01-25'), parisAt('2027-03-15', 575), parisAt('2026-11-27', 774)].join());
-  t1('stop touché : pas deux fois le même message, désactivable, clôture d’un autre jour ignorée', () => { const n = {}; for (const k of run('2026-12-08').r.keys) n[k] = 1;
-    const again = run('2026-12-09', n).r.keys.join(), off = hitCheck(Object.assign({}, S, { settings: { pushHit: false } }), px('2026-12-08'), '2026-12-08', {}).payloads.length;
+  t1('stop touché : Noël (semaine finie le jeudi 24), vendredi saint, séance courte, heure d’été décalée', () => { const a = run('2026-12-24').txt;
+    const x = [stopDue('W', '2027-03-22'), stopDue('M', '2027-01-25'), parisAt('2027-03-15', 575), parisAt('2026-11-27', 774)].join();
+    return /NVDA S · clôture hebdo/.test(a) && /lun\. 28\/12 dès 15:35/.test(a) && !/TSLA/.test(a) && x === '2027-03-25,2027-01-29,14:35,18:54' ? true : a + ' || ' + x; });
+  t1('stop touché : pas deux fois le même soir, désactivable, clôture d’un autre jour ignorée', () => { const n = {}; for (const k of run('2026-12-08').r.keys) n[k] = 1;
+    const again = run('2026-12-08', n).r.payloads.length, off = hitCheck(Object.assign({}, S, { settings: { pushHit: false } }), px('2026-12-08'), '2026-12-08', {}).payloads.length;
     const old = hitCheck(S, px('2026-12-07'), '2026-12-08', {}).payloads.length;
-    return again === 'hit|AMD|2026-12-09' && off === 0 && old === 0 ? true : [again, off, old].join(' / '); });
+    return again === 0 && off === 0 && old === 0 ? true : [again, off, old].join(' / '); });
+  t1('stop touché : rien pour une position vendue ce soir dans MetaTrader (MVRS = META compris), données trop vieilles ignorées', () => {
+    const now = Date.parse('2026-12-11T22:00:00Z'), dl = (sym, date, type, dir) => ({ sym, date, type, dir });
+    const M = { sent: now / 1000 - 1800, open: [{ sym: 'NVDA.NAS' }], deals: [dl('AMD.NAS', '2026-12-11', 'sell', 'out'), dl('MVRS.NAS', '2026-12-11', 'sell', 'out'), dl('NVDA.NAS', '2026-12-11', 'sell', 'out'), dl('TSLA.NAS', '2026-12-10', 'sell', 'out')] };
+    const sold = mt5Sold(M, '2026-12-11', { MVRS: 'META' }, now), stale = mt5Sold(Object.assign({}, M, { sent: now / 1000 - 13 * 3600 }), '2026-12-11', {}, now);
+    const txt = run('2026-12-11', {}, sold).txt;
+    return [...sold].sort().join() === 'AMD,META' && stale.size === 0 && /Stop touché à la clôture · 1\nNVDA S/.test(txt) && !/AMD/.test(txt) ? true : [...sold].join() + ' | ' + stale.size + ' | ' + txt; });
+  t1('un seul message le soir : stop touché en premier, version ntfy sans montant, priorité haute seulement avec un stop touché', () => {
+    const P = [{ title: 'Résultats · AAPL', body: 'AAPL publie le 09/12 après la clôture\nGarder, alléger ou resserrer le stop : à vous de voir.', tag: 'earn-x' },
+      { title: 'Radar SMA · 3 au-dessus', body: 'KO ↑\nPEP ↑\nV ↑', tag: 'radar-x', badge: 3 },
+      { title: 'Bilan de la semaine', body: '2 trade(s) clôturé(s) : +12,00 $', nb: '2 trade(s) clôturé(s)', tag: 'week-x' },
+      { title: 'Stop touché à la clôture · 1', body: 'AMD J · clôture 132,40 sous 135,00\nPas encore vendu ?', tag: 'hitnow-x', badge: 1 }];
+    const [d] = digest(P, true, 'x'), [w] = digest(P.slice(0, 3), true, 'x'), one = digest([P[2]], true, 'x');
+    const ok = d.title === 'Ce soir · 1 stop touché · 3 croisements · résultats …' && d.body.indexOf('Stop touché :\n· AMD J') === 0 && /\nCroisements :\n· KO ↑\n· PEP ↑\n· V ↑\nRésultats : AAPL publie le 09\/12 après la clôture\nBilan de la semaine : 2 trade\(s\) clôturé\(s\)$/.test(d.body)
+      && !/\$|à vous de voir/.test(d.body) && d.hot === true && d.tag === 'soir-x' && w.hot === false && one.length === 1 && one[0].body === '2 trade(s) clôturé(s)' && one[0].title === 'Bilan de la semaine';
+    return ok ? true : JSON.stringify([d, w.hot, one]); });
 }
 
 // 2. Application assemblée, dans Chromium.
