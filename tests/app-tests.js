@@ -497,6 +497,20 @@ window.__appTests = async function () {
     return bad.length ? bad.join(' | ') : true;
   });
 
+  await t('En-tête sur ordinateur : deux lignes, les six onglets sur une seule ligne, rien ne chevauche les pastilles', async () => {
+    if (innerWidth < 820) return true;   // téléphone : onglets en bas de l'écran
+    try {
+      nyTick(nyToMs(todayISO(), 9 * 60 + 32));
+      const R = e => e.getBoundingClientRect(), nav = document.querySelector('nav.tabs'), tabs = [...nav.children], n = R(nav), bad = [];
+      if (getComputedStyle(nav).position === 'fixed') return 'onglets en bas de l’écran sur ordinateur';
+      if (new Set(tabs.map(x => Math.round(R(x).top))).size !== 1) bad.push('onglets sur plusieurs lignes');
+      if (Math.round(R(tabs[tabs.length - 1]).right) > innerWidth || document.documentElement.scrollWidth > innerWidth) bad.push('« Réglages » sort de l’écran');
+      for (const id of ['nyc', 'sync']) { const r = R(document.getElementById(id)); if (r.bottom > n.top + 1) bad.push(id + ' déborde sur les onglets (' + Math.round(r.bottom) + ' > ' + Math.round(n.top) + ')'); }
+      if (R(document.querySelector('header.top')).height > 110) bad.push('en-tête trop haut : ' + Math.round(R(document.querySelector('header.top')).height));
+      return bad.length ? bad.join(' | ') : true;
+    } finally { nyTick(); }
+  });
+
   await t('Santé des données : seul le cours récent compte ; saisie manuelle jamais complétée par le radar du même symbole', async () => {
     const D = days(30), today = todayISO();
     S.settings.startDate = addDays(D[0], -1); S.settings.manualTickers = ['EL'];
