@@ -440,6 +440,34 @@ window.__appTests = async function () {
     return bad.length ? bad.join(' | ') : true;
   });
 
+  await t('Coupure des ordres IC Markets : compte à rebours, jours courts, fiche, bandeau de Ce soir, écart lu dans MetaTrader', async () => {
+    const bad = [], c = (d, h, m) => nyClock(nyToMs(d, h * 60 + m)), keep = Radar.mt5;
+    try {
+      Radar.mt5 = { sent: 1, gen: { date: '2026-12-08', time: '10:00:00' }, sum: {} };
+      const a = c('2026-12-08', 14, 0); if (!a.cut || a.cut.stage !== '' || a.cut.left !== 115 || !/derniers ordres dans 1 h 55 \(21:54 à Paris\) · clôture dans 2 h 00/.test(a.msg)) bad.push('14:00 : ' + JSON.stringify(a.cut) + ' ' + a.msg);
+      const w = c('2026-12-08', 15, 42); if (!w.cut || w.cut.stage !== 'warn' || w.cut.left !== 13) bad.push('15:42 : ' + JSON.stringify(w.cut));
+      const l = c('2026-12-08', 15, 52); if (!l.cut || l.cut.stage !== 'last' || l.cut.left !== 3) bad.push('15:52 : ' + JSON.stringify(l.cut));
+      const x = c('2026-12-08', 15, 57); if (!x.cut || x.cut.stage !== 'cut' || x.st !== 'open' || !/ordres fermés chez IC Markets depuis 21:55/.test(x.msg)) bad.push('15:57 : ' + x.msg);
+      const s = c('2026-11-27', 12, 50); if (!s.cut || s.cut.stage !== 'last' || s.cut.last !== '18:54') bad.push('séance courte : ' + JSON.stringify(s.cut));
+      if (c('2026-12-08', 17, 0).cut) bad.push('après la clôture');
+      const ev = nyEvents('2026-11-09', 60).find(e => e.k === 'co'); if (!ev || !/derniers ordres 18:54/.test(ev.sub)) bad.push('jour court : ' + (ev && ev.sub));
+      Radar.mt5 = { sent: 1, gen: { date: '2026-12-08', time: '13:20:50' }, sum: {}, sess: { sym: 'COST.NAS', from: '16:30', to: '22:50', off: 7200 } };
+      const o = orderCut(); if (o.gap !== 10 || o.src !== 'mt5') bad.push('écart MT5 : ' + JSON.stringify(o));
+      if (c('2026-12-08', 15, 42).cut.left !== 8) bad.push('compte à rebours avec l’écart MT5');
+      Radar.mt5.sess.to = '23:59'; if (orderCut().gap !== 5) bad.push('écart aberrant non ignoré');
+      Radar.mt5 = null;
+      S.lots = [lot()]; S.prices.AAA = [{ date: days(1)[0], price: 85 }]; tab = 'dash'; render();
+      const b = document.getElementById('cutban'), el = document.getElementById('nyc'); if (!b || !el) return 'bandeau ou pastille absents';
+      nyTick(nyToMs('2026-12-08', 15 * 60 + 42));
+      if (b.hidden || !/Derniers ordres dans 13 min \(21:54\)/.test(b.textContent) || el.dataset.cut !== 'warn' || !/ordres 13 min/.test(el.textContent)) bad.push('15:42 : ' + b.hidden + ' ' + b.textContent + ' / ' + el.dataset.cut + ' ' + el.textContent);
+      nyTick(nyToMs('2026-12-08', 15 * 60 + 57)); if (b.hidden || !/Ordres fermés chez IC Markets depuis 21:55/.test(b.textContent) || !/fermés/.test(el.textContent)) bad.push('15:57 : ' + b.textContent);
+      nyTick(nyToMs('2026-12-08', 14 * 60)); if (!b.hidden || el.dataset.cut !== '' || el.querySelector('.nyx').textContent) bad.push('14:00 : bandeau ou pastille encore en alerte');
+      sheetMarket(); await wait(20); const txt = $('#sheetBody').textContent; closeSheet();
+      if (!/Derniers ordres IC Markets/.test(txt) || !/\(15:54 NY\)/.test(txt) || !/valeur par défaut/.test(txt)) bad.push('fiche : ' + txt.slice(0, 160));
+    } finally { Radar.mt5 = keep; nyTick(); }
+    return bad.length ? bad.join(' | ') : true;
+  });
+
   await t('Santé des données : seul le cours récent compte ; saisie manuelle jamais complétée par le radar du même symbole', async () => {
     const D = days(30), today = todayISO();
     S.settings.startDate = addDays(D[0], -1); S.settings.manualTickers = ['EL'];
