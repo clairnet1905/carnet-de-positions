@@ -6,14 +6,14 @@
 //| compte, les positions ouvertes et l'historique, et les envoie dans |
 //| un Gist prive GitHub (carnet-mt5.json) que l'app lit.              |
 //| Optionnel : alerte ntfy quand le niveau de marge passe sous un     |
-//| seuil.                                                             |
+//| seuil, et rappel ntfy avant la coupure des ordres du courtier.     |
 //|                                                                    |
 //| Reglages MetaTrader : Outils > Options > Expert Advisors >         |
 //| « Autoriser WebRequest pour les URL listees » :                    |
 //|   https://api.github.com   et   https://ntfy.sh                    |
 //+------------------------------------------------------------------+
 #property copyright   "Carnet de positions"
-#property version     "1.01"
+#property version     "1.02"
 #property description "Lecture seule : envoie le compte, les positions et l'historique a l'app Carnet de positions (Gist prive). Aucun ordre."
 
 input string GithubToken = "";    // Jeton GitHub (droit gist), le meme que l'app
@@ -21,6 +21,7 @@ input int    IntervalMin = 5;     // Envoi toutes les N minutes
 input int    HistoryDays = 90;    // Historique envoye (jours)
 input string NtfyTopic   = "";    // Canal ntfy pour l'alerte de marge (facultatif)
 input double MarginAlert = 120;   // Alerte si niveau de marge sous ce % (0 = jamais)
+input int    ReminderMin = 20;    // Rappel ntfy N minutes avant la coupure des ordres (0 = aucun)
 
 #define GIST_FILE "carnet-mt5.json"
 #define ID_FILE   "CarnetSync-gist.txt"
@@ -32,6 +33,7 @@ bool     g_dirty   = true;  // une transaction a eu lieu depuis le dernier envoi
 bool     g_alerted = false; // alerte de marge deja envoyee (rearmee au-dessus du seuil + 5)
 string   g_status  = "demarrage";
 string   g_logged  = "";      // dernier etat ecrit dans le journal
+string   g_remDay  = "";      // jour (heure serveur) du dernier rappel de coupure envoye
 
 //--- Outils JSON et dates -------------------------------------------
 string Esc(const string s)
@@ -81,6 +83,41 @@ string EntryTxt(const long e)
   }
 
 //--- Lecture du compte (meme forme que le rapport d'historique lu par l'app)
+// Seance de trading d'une action US chez le courtier (heure serveur, minutes depuis minuit) : la fin de
+// session est la coupure reelle des ordres (IC Markets : quelques minutes avant la cloture de New York).
+string UsSymbol()
+  {
+   if(StringFind(_Symbol, ".NAS") > 0 || StringFind(_Symbol, ".NYSE") > 0) return _Symbol;
+   for(int i = 0; i < PositionsTotal(); i++)
+     {
+      string s = PositionGetSymbol(i);
+      if(StringFind(s, ".NAS") > 0 || StringFind(s, ".NYSE") > 0) return s;
+     }
+   return "";
+  }
+bool UsSession(string &sym, int &fromMin, int &toMin)
+  {
+   sym = UsSymbol(); fromMin = -1; toMin = -1;
+   if(sym == "") return false;
+   MqlDateTime d; TimeToStruct(TimeTradeServer(), d);
+   datetime f, t;
+   for(uint k = 0; k < 10 && SymbolInfoSessionTrade(sym, (ENUM_DAY_OF_WEEK)d.day_of_week, k, f, t); k++)
+     {
+      int a = (int)(f / 60), b = (int)(t / 60);
+      if(b <= a) continue;
+      if(fromMin < 0 || a < fromMin) fromMin = a;
+      if(b > toMin) toMin = b;
+     }
+   return toMin > 0;
+  }
+string Hm(const int m) { return StringFormat("%02d:%02d", m / 60, m % 60); }
+string SessJson()
+  {
+   string sym; int f, t;
+   if(!UsSession(sym, f, t)) return "";
+   long off = (long)MathRound((double)(TimeTradeServer() - TimeGMT()) / 900.0) * 900;   // decalage du serveur, au quart d'heure
+   return ",\"sess\":{\"sym\":" + Q(sym) + ",\"from\":" + Q(Hm(f)) + ",\"to\":" + Q(Hm(t)) + ",\"off\":" + IntegerToString(off) + "}";
+  }
 string BuildJson()
   {
    datetime now = TimeCurrent();                 // heure du serveur
@@ -98,7 +135,8 @@ string BuildJson()
               + ",\"call\":" + N(AccountInfoDouble(ACCOUNT_MARGIN_SO_CALL))
               + ",\"stopout\":" + N(AccountInfoDouble(ACCOUNT_MARGIN_SO_SO))
               + ",\"leverage\":" + IntegerToString(AccountInfoInteger(ACCOUNT_LEVERAGE))
-              + ",\"currency\":" + Q(AccountInfoString(ACCOUNT_CURRENCY)) + "}";
+              + ",\"currency\":" + Q(AccountInfoString(ACCOUNT_CURRENCY)) + "}"
+              + SessJson();
    //--- positions ouvertes
    j += ",\"open\":[";
    int total = PositionsTotal(), k = 0;
@@ -257,6 +295,31 @@ void MarginCheck()
    int code = WebRequest("POST", "https://ntfy.sh/" + NtfyTopic, "Title: Marge MT5 basse\r\nPriority: high\r\nTags: warning\r\n", 15000, data, res, rh);
    if(code == 200) g_alerted = true;
   }
+// Rappel ntfy une fois par jour, ReminderMin minutes avant la fin de session (coupure des ordres),
+// seulement si l'action cote vraiment aujourd'hui (un cours recu il y a moins de 10 minutes).
+void CutReminder()
+  {
+   if(ReminderMin <= 0 || StringLen(NtfyTopic) < 4) return;
+   string sym; int f, t;
+   if(!UsSession(sym, f, t)) return;
+   datetime srv = TimeTradeServer();
+   MqlDateTime d; TimeToStruct(srv, d);
+   int now = d.hour * 60 + d.min, left = t - now;
+   if(left <= 0 || left > ReminderMin || now < f) return;
+   string day = TimeToString(srv, TIME_DATE);
+   if(day == g_remDay) return;
+   if(srv - (datetime)SymbolInfoInteger(sym, SYMBOL_TIME) > 600) return;   // jour ferie ou seance courte : pas de cours
+   datetime lastLocal = TimeLocal() + (datetime)((left - 1) * 60 - d.sec);   // derniere minute ou un ordre passe, heure du Mac
+   string msg = "IC Markets n'accepte plus d'ordre apres " + TimeToString(lastLocal, TIME_MINUTES)
+                + " (heure du Mac). Ouvrez Ce soir dans l'app : stops et croisements a trancher sur le cours actuel.";
+   char data[], res[];
+   string rh;
+   StringToCharArray(msg, data, 0, WHOLE_ARRAY, CP_UTF8);
+   int sz = ArraySize(data);
+   if(sz > 0 && data[sz - 1] == 0) ArrayResize(data, sz - 1);
+   int code = WebRequest("POST", "https://ntfy.sh/" + NtfyTopic, "Title: Derniers ordres dans " + IntegerToString(left) + " min\r\nPriority: high\r\nTags: alarm_clock\r\n", 15000, data, res, rh);
+   if(code == 200) { g_remDay = day; Print("CarnetSync : rappel de coupure envoye (", left, " min avant)"); }
+  }
 void Show()
   {
    Comment("Carnet de positions (lecture seule) : " + g_status);
@@ -287,6 +350,7 @@ void OnTimer()
    bool due = (t - g_lastOk >= IntervalMin * 60) || (g_dirty && t - g_lastTry >= 15);
    if(due && t - g_lastTry >= 15) Push();
    MarginCheck();
+   CutReminder();
    Show();
   }
 void OnTradeTransaction(const MqlTradeTransaction &trans, const MqlTradeRequest &request, const MqlTradeResult &result)
