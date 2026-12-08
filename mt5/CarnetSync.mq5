@@ -13,7 +13,7 @@
 //|   https://api.github.com   et   https://ntfy.sh                    |
 //+------------------------------------------------------------------+
 #property copyright   "Carnet de positions"
-#property version     "1.00"
+#property version     "1.01"
 #property description "Lecture seule : envoie le compte, les positions et l'historique a l'app Carnet de positions (Gist prive). Aucun ordre."
 
 input string GithubToken = "";    // Jeton GitHub (droit gist), le meme que l'app
@@ -31,6 +31,7 @@ datetime g_lastTry = 0;     // heure locale du dernier essai
 bool     g_dirty   = true;  // une transaction a eu lieu depuis le dernier envoi
 bool     g_alerted = false; // alerte de marge deja envoyee (rearmee au-dessus du seuil + 5)
 string   g_status  = "demarrage";
+string   g_logged  = "";      // dernier etat ecrit dans le journal
 
 //--- Outils JSON et dates -------------------------------------------
 string Esc(const string s)
@@ -180,11 +181,12 @@ int Http(const string method, const string url, const string body, string &out, 
      }
    ResetLastError();
    int code = WebRequest(method, url, h, 20000, data, res, rh);
-   out = CharArrayToString(res, 0, WHOLE_ARRAY, CP_UTF8);
+   int e = GetLastError();   // tout de suite : CharArrayToString sur une reponse vide ecrase le code (4006)
+   out = ArraySize(res) > 0 ? CharArrayToString(res, 0, WHOLE_ARRAY, CP_UTF8) : "";
    if(code == -1)
      {
-      int e = GetLastError();
       if(e == 4014) g_status = "URL non autorisee : Outils > Options > Expert Advisors > ajoutez https://api.github.com et https://ntfy.sh";
+      else if(e == 5203) g_status = "la requete HTTP n'aboutit pas (erreur 5203)";
       else g_status = "pas de connexion (erreur " + IntegerToString(e) + ")";
      }
    return code;
@@ -236,7 +238,7 @@ bool Push()
    if(code == 404) { g_gist = ""; FileDelete(ID_FILE); g_status = "Gist supprime : recree au prochain envoi"; return false; }
    if(code != 200) { if(code > 0) g_status = "envoi refuse (HTTP " + IntegerToString(code) + ")"; return false; }
    g_lastOk = TimeLocal(); g_dirty = false;
-   g_status = "envoye a " + TimeToString(g_lastOk, TIME_MINUTES) + " · " + IntegerToString(PositionsTotal()) + " position(s)";
+   g_status = "envoye a " + TimeToString(g_lastOk, TIME_MINUTES) + " - " + IntegerToString(PositionsTotal()) + " position(s)";
    return true;
   }
 void MarginCheck()
@@ -258,6 +260,9 @@ void MarginCheck()
 void Show()
   {
    Comment("Carnet de positions (lecture seule) : " + g_status);
+   // Le meme etat dans le journal Experts, une seule fois par changement (sans le jeton).
+   string key = StringFind(g_status, "envoye a ") == 0 ? "envoye" : g_status;
+   if(key != g_logged) { g_logged = key; Print("CarnetSync : ", g_status); }
   }
 
 //--- Evenements ----------------------------------------------------
@@ -266,6 +271,8 @@ int OnInit()
    EventSetTimer(15);
    g_dirty = true;
    g_status = "premier envoi dans quelques secondes";
+   Print("CarnetSync : demarre - jeton ", StringLen(GithubToken), " caracteres - ntfy ", (StringLen(NtfyTopic) >= 4 ? "oui" : "non"),
+         " - Algo Trading ", (TerminalInfoInteger(TERMINAL_TRADE_ALLOWED) ? "actif" : "inactif"));
    Show();
    return INIT_SUCCEEDED;
   }
