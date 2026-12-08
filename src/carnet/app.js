@@ -316,40 +316,47 @@ function nyHolidays(y) {
 const nyCal = {};
 function nyDay(d) { const y = +d.slice(0, 4), c = nyCal[y] || (nyCal[y] = nyHolidays(y)), w = wdOf(d); return { open: w >= 1 && w <= 5 && !c.H[d], hol: c.H[d] || '', close: c.early.has(d) ? 780 : 960 }; }
 function nyToMs(d, min) { let t = Date.parse(d + 'T00:00:00Z') + min * 60000; for (let k = 0; k < 2; k++) { const p = nyParts(t); t -= Date.parse(p.date + 'T00:00:00Z') + p.min * 60000 - (Date.parse(d + 'T00:00:00Z') + min * 60000); } return t; }
-// Coupure des ordres chez le courtier : IC Markets n'accepte plus d'ordre sur les actions US dans les dernières minutes de la séance.
-// Écart lu dans MetaTrader (fin de la session de trading d'une action US, envoyée par CarnetSync), 5 minutes sinon.
-const CUT_DEFAULT = 5;
-function orderCut() {
+// Fenêtre des ordres chez le courtier : IC Markets n'accepte les ordres sur les actions US que quelques minutes après l'ouverture
+// et plus du tout dans les dernières minutes de la séance. Écarts lus dans MetaTrader (session de trading d'une action US,
+// envoyée par CarnetSync, heure du serveur), 5 minutes sinon (aucune transaction avant 09:35 ni après 15:54 NY dans l'historique).
+const CUT_DEFAULT = 5, OPEN_DEFAULT = 5;
+function mt5SessMin(key) {
   let M = null; try { M = typeof mt5Data === 'function' ? mt5Data() : null; } catch (e) {}
-  const s = M && M.sess, m = s && /^(\d\d):(\d\d)$/.exec(s.to || '');
-  if (!m || !isNum(s.off)) return { gap: CUT_DEFAULT, src: 'def' };
-  const day = (M.gen && M.gen.date) || todayISO(), gap = 960 - nyParts(Date.parse(day + 'T00:00:00Z') + ((+m[1] * 60 + +m[2]) * 60 - s.off) * 1000).min;
-  return gap >= 0 && gap <= 60 ? { gap, src: 'mt5' } : { gap: CUT_DEFAULT, src: 'def' };
+  const s = M && M.sess, m = s && /^(\d\d):(\d\d)$/.exec(s[key] || '');
+  if (!m || !isNum(s.off)) return null;
+  const day = (M.gen && M.gen.date) || todayISO();
+  return nyParts(Date.parse(day + 'T00:00:00Z') + ((+m[1] * 60 + +m[2]) * 60 - s.off) * 1000).min;
 }
+function orderCut() { const n = mt5SessMin('to'), gap = n == null ? -1 : 960 - n; return gap >= 0 && gap <= 60 ? { gap, src: 'mt5' } : { gap: CUT_DEFAULT, src: 'def' }; }
+function orderOpen() { const n = mt5SessMin('from'), gap = n == null ? -1 : n - 570; return gap >= 0 && gap <= 60 ? { gap, src: 'mt5' } : { gap: OPEN_DEFAULT, src: 'def' }; }
 const nyHm = m => String(Math.floor(m / 60)).padStart(2, '0') + ':' + String(m % 60).padStart(2, '0');
 function nyClock(ms) {
   const n = nyParts(ms), D = nyDay(n.date), loc = t => new Date(t).toLocaleTimeString('fr-FR', { timeZone: 'Europe/Paris', hour: '2-digit', minute: '2-digit' });
   const dur = m => m < 60 ? m + ' min' : Math.floor(m / 60) + ' h ' + String(m % 60).padStart(2, '0');
   const nextOpen = () => { let d = n.date; if (!(D.open && n.min < 570)) do d = addDays(d, 1); while (!nyDay(d).open); return d; };
   const time = String(Math.floor(n.min / 60)).padStart(2, '0') + ':' + String(n.min % 60).padStart(2, '0');
-  let st, msg, cut = null;
+  let st, msg, cut = null, pre = null;
+  const og = orderOpen().gap;
   if (D.open && n.min >= 570 && n.min < D.close) {
     st = 'open';
     const gap = orderCut().gap, c = D.close - gap, close = `clôture dans ${dur(D.close - n.min)} (${loc(nyToMs(n.date, D.close))} à Paris)${D.close < 960 ? ' · séance courte' : ''}`;
     if (gap) cut = { left: Math.max(0, c - n.min), last: loc(nyToMs(n.date, c - 1)), at: loc(nyToMs(n.date, c)) };
     if (cut) cut.stage = !cut.left ? 'cut' : cut.left <= 5 ? 'last' : cut.left <= 20 ? 'warn' : '';
-    msg = !cut ? `Séance ouverte · ${close}` : cut.left ? `Séance ouverte · derniers ordres dans ${dur(cut.left)} (${cut.last} à Paris) · ${close}` : `Séance ouverte · ordres fermés chez IC Markets depuis ${cut.at} · ${close}`;
+    if (cut && cut.stage === 'cut') { const nd = nextOpen(); cut.next = nd === addDays(n.date, 1) ? 'demain' : fmtWd(nd); cut.nextAt = loc(nyToMs(nd, 570 + og)); }
+    if (og && n.min < 570 + og) pre = { left: 570 + og - n.min, at: loc(nyToMs(n.date, 570 + og)) };
+    msg = pre ? `Séance ouverte · IC Markets accepte les ordres dans ${dur(pre.left)} (${pre.at} à Paris) · ${close}`
+      : !cut ? `Séance ouverte · ${close}` : cut.left ? `Séance ouverte · derniers ordres dans ${dur(cut.left)} (${cut.last} à Paris) · ${close}` : `Séance ouverte · ordres fermés chez IC Markets depuis ${cut.at} · ${close}`;
   }
   else {
     const d = nextOpen(), t = nyToMs(d, 570);
     st = D.open && n.min >= 240 && n.min < 1200 ? 'ext' : 'shut';
-    msg = d === n.date ? `Ouverture dans ${dur(570 - n.min)} (${loc(t)} à Paris)` : `${D.open ? 'Séance terminée' : D.hol ? 'Fermé · férié : ' + D.hol : 'Fermé'} · ouverture ${fmtWd(d)} à ${loc(t)} (heure de Paris)`;
+    msg = d === n.date ? `Ouverture dans ${dur(570 - n.min)} (${loc(t)} à Paris)${og ? ' · premiers ordres IC Markets ' + loc(nyToMs(d, 570 + og)) : ''}` : `${D.open ? 'Séance terminée' : D.hol ? 'Fermé · férié : ' + D.hol : 'Fermé'} · ouverture ${fmtWd(d)} à ${loc(t)} (heure de Paris)`;
   }
-  return { time, st, msg, cut };
+  return { time, st, msg, cut, pre };
 }
 // Fiche « Bourse de New York » : état du marché et jours particuliers des 12 prochains mois.
 function nyEvents(from, days) {
-  const out = [], loc = t => new Date(t).toLocaleTimeString('fr-FR', { timeZone: 'Europe/Paris', hour: '2-digit', minute: '2-digit' });
+  const out = [], loc = t => new Date(t).toLocaleTimeString('fr-FR', { timeZone: 'Europe/Paris', hour: '2-digit', minute: '2-digit' }), og = orderOpen().gap;
   let prevOpen = null;
   for (let i = 0, d = from; i <= days; i++, d = addDays(d, 1)) {
     const D = nyDay(d), w = wdOf(d);
@@ -357,7 +364,7 @@ function nyEvents(from, days) {
     if (D.hol) out.push({ d, k: 'fe', t: D.hol, sub: '' });
     else if (D.close < 960) out.push({ d, k: 'co', t: nyDay(addDays(d, -1)).hol === 'Thanksgiving' ? 'Lendemain de Thanksgiving' : d.slice(5, 7) === '12' ? 'Veille de Noël' : 'Veille de la fête nationale', sub: 'clôture ' + loc(nyToMs(d, D.close)) + ' à Paris · derniers ordres ' + loc(nyToMs(d, D.close - orderCut().gap - 1)) });
     const o = loc(nyToMs(d, 570));
-    if (prevOpen && o !== prevOpen && o !== '15:30') { let e = d; for (let x = addDays(d, 1); ; x = addDays(x, 1)) { const wx = wdOf(x); if (wx === 0 || wx === 6) continue; if (loc(nyToMs(x, 570)) !== o) break; e = x; } out.push({ d, k: 'hr', t: 'Décalage d’heure d’été', sub: `jusqu’au ${fmtWd(e)} : ouverture ${o} à Paris` }); }
+    if (prevOpen && o !== prevOpen && o !== '15:30') { let e = d; for (let x = addDays(d, 1); ; x = addDays(x, 1)) { const wx = wdOf(x); if (wx === 0 || wx === 6) continue; if (loc(nyToMs(x, 570)) !== o) break; e = x; } out.push({ d, k: 'hr', t: 'Décalage d’heure d’été', sub: `jusqu’au ${fmtWd(e)} : ouverture ${o} à Paris${og ? ' · ordres ' + loc(nyToMs(d, 570 + og)) : ''}` }); }
     prevOpen = o;
   }
   return out;
@@ -368,23 +375,24 @@ function sheetMarket() {
   const rows = ev.map(e => `<div class="mkr"><span class="num">${fmtWd(e.d)}</span><span>${esc(e.t)}${e.sub || e === first ? `<small>${e === first && !e.sub ? (e.d === today ? 'aujourd’hui' : 'dans ' + Core.days(today, e.d) + ' jour(s)') : esc(e.sub)}</small>` : ''}</span><span class="mkp ${e.k}">${e.k === 'fe' ? 'Fermé' : e.k === 'co' ? 'Séance courte' : 'Horaire'}</span></div>`).join('');
   openSheet({ title: 'Bourse de New York', body: `<div class="mknow ${c.st}"><i></i><p><b>${c.st === 'open' ? 'Séance ouverte' : c.st === 'ext' ? 'Hors séance' : 'Fermé'} · NY ${c.time}</b><br>${esc(c.msg.replace(/^(Séance ouverte|Séance terminée|Fermé) · /, '').replace(/^./, x => x.toUpperCase()))}</p></div>
     <div class="mkh"><span>Horaires normaux</span><span>${loc(nyToMs(nextWeekday(today), 570))} – ${loc(nyToMs(nextWeekday(today), 960))} à Paris</span></div>
-    ${(() => { const oc = orderCut(), lm = 960 - oc.gap - 1; return oc.gap ? `<div class="mkh"><span>Derniers ordres IC Markets</span><span><b>${loc(nyToMs(nextWeekday(today), lm))}</b> à Paris (${nyHm(lm)} NY)</span></div>
-    <p class="hint">Coupure ${oc.gap} min avant la clôture${oc.src === 'mt5' ? ', lue dans MetaTrader' : ' (valeur par défaut, remplacée par celle de MetaTrader dès que CarnetSync l’envoie)'}.</p>` : ''; })()}
+    ${(() => { const oc = orderCut(), oo = orderOpen(), nd = nextWeekday(today), fm = 570 + oo.gap, lm = 960 - oc.gap - 1, n = (oc.src === 'mt5') + (oo.src === 'mt5');
+      return `<div class="mkh"><span>Ordres IC Markets</span><span><b>${loc(nyToMs(nd, fm))} – ${loc(nyToMs(nd, lm))}</b> à Paris (${nyHm(fm)} – ${nyHm(lm)} NY)</span></div>
+    <p class="hint">${oo.gap ? `Ouverture ${oo.gap} min après la cloche` : 'Ouverture à la cloche'}, ${oc.gap ? `coupure ${oc.gap} min avant la clôture` : 'pas de coupure avant la clôture'}${n === 2 ? ', lues dans MetaTrader' : n ? ' (en partie valeurs par défaut)' : ' (valeurs par défaut, remplacées par celles de MetaTrader dès que CarnetSync les envoie)'}.</p>`; })()}
     <h3 class="mkt">Prochains jours particuliers</h3>${rows || '<p class="hint">Aucun dans les 12 prochains mois.</p>'}
     <p class="hint">Liste des 12 prochains mois. Ces jours-là, l’app ne cherche pas de cours en direct et compare avec la dernière vraie séance.</p>` });
 }
 // Bandeau de « Ce soir » pendant les 20 dernières minutes avant la coupure des ordres (et jusqu'à la clôture).
 function cutBanHtml(k, h, x) {
-  if (k.stage === 'cut') return `<b>Ordres fermés chez IC Markets depuis ${k.at}</b><br>Ce qui reste à faire attendra la prochaine séance.`;
+  if (k.stage === 'cut') return `<b>Ordres fermés chez IC Markets depuis ${k.at}</b><br>Ce qui reste à faire attendra ${k.next ? `${k.next} : ordres possibles dès ${k.nextAt}` : 'la prochaine séance'}.`;
   const todo = [h ? `${h} sous le stop` : '', x ? `${x} croisement${x > 1 ? 's' : ''} à étudier` : ''].filter(Boolean).join(', ');
   return `<b>Derniers ordres dans ${k.left} min (${k.last})</b><br>${todo ? 'Tranchez sur le cours actuel : ' + todo + '.' : 'Rien à trancher ce soir.'} Après ${k.last}, IC Markets n’accepte plus d’ordre.`;
 }
 function nyTick(ms) {
   const el = document.getElementById('nyc'); if (!el) return;
-  const c = nyClock(typeof ms === 'number' ? ms : Date.now()), k = c.cut && c.cut.stage ? c.cut : null;
-  el.dataset.st = c.st; el.dataset.cut = k ? k.stage : ''; el.querySelector('b').textContent = c.time; el.title = c.msg; el.setAttribute('aria-label', 'New York ' + c.time + ' · ' + c.msg);
+  const c = nyClock(typeof ms === 'number' ? ms : Date.now()), k = c.cut && c.cut.stage ? c.cut : null, p = c.pre;
+  el.dataset.st = c.st; el.dataset.cut = k ? k.stage : p ? 'pre' : ''; el.querySelector('b').textContent = c.time; el.title = c.msg; el.setAttribute('aria-label', 'New York ' + c.time + ' · ' + c.msg);
   let nx = el.querySelector('.nyx'); if (!nx) { nx = document.createElement('span'); nx.className = 'nyx'; el.appendChild(nx); }
-  nx.innerHTML = k ? '<span class="sep">· </span><em>ordres </em>' + (k.stage === 'cut' ? 'fermés' : k.left + ' min') : '';
+  nx.innerHTML = k ? '<span class="sep">· </span><em>ordres </em>' + (k.stage === 'cut' ? 'fermés' : k.left + ' min') : p ? '<span class="sep">· </span><em>ordres dans </em>' + p.left + ' min' : '';
   const b = document.getElementById('cutban');
   if (b) { b.hidden = !k; b.className = 'cutban' + (k ? ' ' + k.stage : ''); b.innerHTML = k ? cutBanHtml(k, +b.dataset.hit || 0, +b.dataset.x || 0) : ''; }
 }
