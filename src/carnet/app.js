@@ -1842,13 +1842,14 @@ function stopHits() {
 // Liste des stops pour CarnetSync (MetaTrader), écrite dans son Gist : 20 min avant la coupure, il compare le cours en direct au stop
 // le jour de la clôture qui compte (J chaque jour, S dernière séance de la semaine, M dernière du mois) et prévient par ntfy.
 // Ni montant ni quantité : symbole IC Markets, ticker, stop le plus haut des lots ouverts, unité. Plus les jours fériés et séances courtes NYSE.
+// « rem 1 » : rappel de la coupure même les jours sans position sous le stop (sinon CarnetSync 1.04 se tait ces jours-là).
 function stopsTxt() {
   const rev = {}; for (const [b, t] of Object.entries(mt5Alias())) rev[t] = b;
   const by = new Map(), clean = x => String(x).replace(/\s+/g, '');
   for (const l of S.lots) if (!l.demo && !Core.lotState(l).closed && isNum(l.stopCurrent) && l.stopCurrent > 0) by.set(l.ticker, Math.max(by.get(l.ticker) || 0, l.stopCurrent));
   const d0 = todayISO(), y = +d0.slice(0, 4), cal = [y, y + 1].map(nyHolidays);
   const hol = cal.flatMap(c => Object.keys(c.H)).filter(d => d >= d0).sort(), early = cal.flatMap(c => [...c.early]).filter(d => d >= d0).sort();
-  const out = ['carnet-stops 1', 'on ' + (S.settings.mt5Hit === false ? 0 : 1), 'hol ' + hol.join(' '), 'early ' + early.join(' ')];
+  const out = ['carnet-stops 1', 'on ' + (S.settings.mt5Hit === false ? 0 : 1), 'rem ' + (S.settings.cutRemind ? 1 : 0), 'hol ' + hol.join(' '), 'early ' + early.join(' ')];
   for (const [t, st] of [...by].sort((a, b) => a[0] < b[0] ? -1 : 1)) out.push(`${clean(rev[t] || t)} ${clean(t)} ${+st.toFixed(4)} ${stopTf(t)}`);
   return out.join('\n') + '\n';
 }
@@ -3631,14 +3632,14 @@ function mt5HitHint() {
   let M = null; try { M = mt5Data(); } catch (e) {}
   const tail = ' Une position est signalée le jour où sa clôture compte, si le cours est sur ou sous son stop. Rien n’est vendu à votre place.';
   if (!M || !M.sum) return 'L’alerte avant la coupure demande CarnetSync dans MetaTrader, avec votre canal ntfy dans ses réglages (onglet Entrées).' + tail;
-  if (!(parseFloat(M.ver) >= 1.03)) return 'CarnetSync est à mettre à jour (version 1.03) : en attendant, seul le rappel habituel arrive avant la coupure.' + tail;
+  if (!(parseFloat(M.ver) >= 1.04)) return `CarnetSync est à mettre à jour (version 1.04${M.ver ? ', installée : ' + esc(M.ver) : ''}) : en attendant, le rappel de la coupure arrive aussi les jours sans position sous le stop.` + tail;
   return `CarnetSync ${esc(M.ver)} : ${M.stops > 0 ? `${M.stops} stop(s) lus dans votre liste` : M.stops === 0 ? 'liste lue, aucun stop' : 'liste des stops pas encore lue (elle l’est en séance)'}.` + tail;
 }
 function ntfyCard() {
   const n = S.settings.ntfy || {};
   return `<section class="card" id="ntfy">
     <div class="sec-head"><h2>Notifications ntfy</h2>${n.topic && n.on ? '<span class="pill win">Actives</span>' : '<span class="pill warn">À configurer</span>'}</div>
-    <p class="lead">Plus fiables que les notifications iPhone : ntfy est une app gratuite, sans compte. Chaque soir, le robot y envoie les mêmes messages, sans les montants de votre compte.</p>
+    <p class="lead">Plus fiables que les notifications iPhone : ntfy est une app gratuite, sans compte. Chaque soir, le robot y envoie un seul message qui regroupe tout (stop touché en premier), sans les montants de votre compte.</p>
     <ol class="lead" style="padding-left:18px;margin:0 0 10px;display:grid;gap:6px">
       <li>Installez l’app gratuite <b>ntfy</b> depuis l’App Store.</li>
       <li>Touchez « Proposer un nom » ci-dessous, puis dans ntfy touchez <b>+</b> et abonnez-vous à ce même nom (serveur par défaut ntfy.sh).</li>
@@ -3649,6 +3650,7 @@ function ntfyCard() {
     <h3 class="nth">Sous le stop</h3>
     <label class="check"><input type="checkbox" data-act="push-opt" data-k="pushHit" ${S.settings.pushHit !== false ? 'checked' : ''}> Après la clôture (robot du soir) : J chaque soir, S en fin de semaine, M en fin de mois</label>
     <label class="check" style="margin-top:6px"><input type="checkbox" data-act="push-opt" data-k="mt5Hit" ${S.settings.mt5Hit !== false ? 'checked' : ''}> 20 min avant la coupure des ordres, sur le cours MetaTrader (CarnetSync)</label>
+    <label class="check" style="margin-top:6px"><input type="checkbox" data-act="push-opt" data-k="cutRemind" ${S.settings.cutRemind ? 'checked' : ''}> Rappel « Derniers ordres dans 20 min » même les jours sans position sous le stop</label>
     <p class="hint" id="mt5hit">${mt5HitHint()}</p>` : ''}
     <p class="hint">Le nom du canal sert de mot de passe : ne le partagez pas. Il est gardé dans vos données synchronisées (Gist secret) et lu par le robot chaque soir. Les notifications iPhone actuelles continuent en parallèle.</p>
   </section>`;
