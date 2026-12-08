@@ -938,6 +938,50 @@ window.__appTests = async function () {
     return bad.length ? bad.join(' | ') : true;
   });
 
+  await t('MetaTrader : symbole différent chez IC Markets (MVRS = META) proposé, relié au clic, listé et retiré dans Réglages', async () => {
+    const bad = [], keepM = Radar.mt5, D = days(30), sent = Math.floor(Date.now() / 1000) - 60;
+    try {
+      S.settings.mt5 = null; S.settings.startDate = D[0]; S.flows = []; S.snapshots = []; S.settings.mt5Alias = {}; S.settings.mt5AliasNo = [];
+      const m1 = lot({ ticker: 'META', date: D[2], price: 640.23, qty: 0.1 }); m1.events.push({ id: 'ms', type: 'sell', date: D[4], qty: 0.1, price: 629.71, fee: 0 });
+      S.lots = [m1, lot({ ticker: 'META', date: D[20], price: 637.38, qty: 0.1 }), lot({ ticker: 'EL', date: D[3], price: 300, qty: 1 })];
+      const dl = (id, d, sym, type, dir, vol, price) => ({ date: d, time: '16:40:00', id, sym, type, dir, vol, price, order: id, pos: id, comm: 0, fee: 0, swap: 0, profit: 0, comment: '' });
+      const M = { v: 1, src: 'ea', sent, acct: '123', gen: { date: D[29], time: '19:30:00' }, from: D[1], to: D[29], days: 90,
+        sum: { balance: 1000, equity: 1000, margin: 100, free: 900, level: 1000, call: 100, stopout: 50, leverage: 5, currency: 'USD' },
+        open: [{ date: D[20], time: '16:40:00', pos: '3', sym: 'MVRS.NAS', type: 'buy', vol: 0.1, price: 637.38, mkt: 650, sl: 0, tp: 0, swap: 0, profit: 1.3 },
+               { date: D[3], time: '10:00:00', pos: '4', sym: 'EL.PAR', type: 'buy', vol: 1, price: 300, mkt: 301, sl: 0, tp: 0, swap: 0, profit: 1 }],
+        deals: [dl('1', D[2], 'MVRS.NAS', 'buy', 'in', 0.1, 640.23), dl('2', D[4], 'MVRS.NAS', 'sell', 'out', 0.1, 629.71), dl('3', D[20], 'MVRS.NAS', 'buy', 'in', 0.1, 637.38), dl('4', D[3], 'EL.PAR', 'buy', 'in', 1, 300)],
+        ops: [] };
+      Radar.mt5 = M;
+      const txt = d => d.out.map(x => x.g + ':' + x.txt.replace(/<[^>]+>/g, '')), cnt = () => { mt5DiffMemo.k = ''; return mt5DiffCount(M); };
+      let d = mt5Diff(mt5LiveRep(M), D[0]);
+      const sug = d.out.filter(x => x.g === 'alias');
+      if (sug.length !== 1 || sug[0].b !== 'MVRS' || sug[0].t !== 'META' || !/achat du .*vente du .*achat du /.test(sug[0].txt)) bad.push('proposition : ' + JSON.stringify(sug.map(x => [x.b, x.t, x.txt])));
+      if (!txt(d).some(x => /MVRS : ouverte dans MT5/.test(x))) bad.push('écart avant la correspondance absent');
+      if (cnt() < 2) bad.push('écarts avant : ' + cnt());
+      // « Relier » dans la fiche Comparer enregistre la correspondance et met la fiche à jour
+      sheetMt5Diff(mt5LiveRep(M)); await wait(20);
+      const btn = $('#mt5Diff [data-act="mt5-alias"]'); if (!btn) bad.push('bouton Relier absent'); else { btn.click(); await wait(20); }
+      if ((S.settings.mt5Alias || {}).MVRS !== 'META') bad.push('correspondance non enregistrée : ' + JSON.stringify(S.settings.mt5Alias));
+      const sh = $('#mt5Diff') ? $('#mt5Diff').textContent : ''; if (!/META = MVRS chez IC Markets : relié/.test(sh) || /Même action sous deux noms/.test(sh)) bad.push('fiche après le clic : ' + sh.slice(0, 200));
+      closeSheet();
+      d = mt5Diff(mt5LiveRep(M), D[0]);
+      const left = txt(d).filter(x => /META|MVRS/.test(x) && !/^(px|acct|fee|swap):/.test(x)); if (left.length) bad.push('écarts restants : ' + left.join(' / '));
+      if (d.cnt.openOk < 2 || d.cnt.buyOk < 3 || d.cnt.sellOk < 1) bad.push('rapprochement : ' + JSON.stringify(d.cnt));
+      if (cnt() !== 0) bad.push('écarts après : ' + cnt());
+      // Réglages › MetaTrader : liste, retrait, ajout à la main avec le suffixe de MetaTrader
+      tab = 'set'; render();
+      const box = $('.m5a'); if (!box || !/MVRS chez IC Markets = META dans le carnet/.test(box.textContent)) bad.push('Réglages : ' + (box ? box.textContent.slice(0, 120) : 'absent'));
+      const del = $('.m5a [data-act="mt5-alias-del"]'); if (del) { del.click(); await wait(10); }
+      if ((S.settings.mt5Alias || {}).MVRS) bad.push('retrait');
+      $('#m5aB').value = 'mvrs.nas'; $('#m5aT').value = 'meta'; $('.m5a [data-act="mt5-alias-add"]').click(); await wait(10);
+      if ((S.settings.mt5Alias || {}).MVRS !== 'META') bad.push('ajout à la main : ' + JSON.stringify(S.settings.mt5Alias));
+      // « Ce n'est pas la même » : la proposition ne revient pas
+      S.settings.mt5Alias = {}; S.settings.mt5AliasNo = ['MVRS>META'];
+      if (mt5Diff(mt5LiveRep(M), D[0]).out.some(x => x.g === 'alias')) bad.push('proposition refusée encore affichée');
+    } finally { Radar.mt5 = keepM; closeSheet(); tab = 'dash'; }
+    return bad.length ? bad.join(' | ') : true;
+  });
+
   reset(); tab = 'dash';
   return out;
 };
