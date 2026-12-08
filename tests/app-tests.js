@@ -826,6 +826,47 @@ window.__appTests = async function () {
     return bad.length ? bad.join(' | ') : true;
   });
 
+  await t('MetaTrader en direct : compte, écarts (stop, vente, achat) et relevé automatique hors séance', async () => {
+    const bad = [], keepM = Radar.mt5, D = days(30), sent = Math.floor(Date.now() / 1000) - 120;
+    try {
+      S.settings.mt5 = null; S.settings.startDate = D[0]; S.flows = []; S.snapshots = [];
+      S.lots = [lot({ ticker: 'NVDA', date: D[5], price: 100, qty: 2, stopCurrent: 90 }), lot({ ticker: 'PLTR', date: D[6], price: 30, qty: 4 })];
+      const M = { v: 1, src: 'ea', sent, acct: '123', gen: { date: D[29], time: '19:30:00' }, from: D[1], to: D[29], days: 90,
+        sum: { balance: 1517, equity: 1482, margin: 1385, free: 97, level: 107, call: 100, stopout: 50, leverage: 5, currency: 'USD' },
+        open: [{ date: D[5], time: '16:40:00', pos: '1', sym: 'NVDA.NAS', type: 'buy', vol: 2, price: 100, mkt: 110, sl: 95, tp: 0, swap: -1.2, profit: 20 },
+               { date: D[20], time: '16:45:00', pos: '2', sym: 'CRM.NYSE', type: 'buy', vol: 0.5, price: 318.2, mkt: 320, sl: 300, tp: 0, swap: 0, profit: 1 }],
+        deals: [{ date: D[5], time: '16:40:00', id: '10', sym: 'NVDA.NAS', type: 'buy', dir: 'in', vol: 2, price: 100, order: '1', pos: '1', comm: 0, fee: 0, swap: 0, profit: 0, comment: '' },
+                { date: D[6], time: '16:41:00', id: '11', sym: 'PLTR.NAS', type: 'buy', dir: 'in', vol: 4, price: 30, order: '2', pos: '3', comm: 0, fee: 0, swap: 0, profit: 0, comment: '' },
+                { date: D[25], time: '20:00:00', id: '12', sym: 'PLTR.NAS', type: 'sell', dir: 'out', vol: 4, price: 31.9, order: '3', pos: '3', comm: -0.08, fee: 0, swap: -0.5, profit: 7.6, comment: '' },
+                { date: D[20], time: '16:45:00', id: '13', sym: 'CRM.NYSE', type: 'buy', dir: 'in', vol: 0.5, price: 318.2, order: '4', pos: '2', comm: 0, fee: 0, swap: 0, profit: 0, comment: '' }],
+        ops: [] };
+      Radar.mt5 = M;
+      const rep = mt5LiveRep(M), d = mt5Diff(rep, D[0]), g = k => d.out.filter(x => x.g === k).map(x => x.txt.replace(/<[^>]+>/g, '')).join(' / ');
+      if (!/NVDA : stop de l’app 90,00 \$ → 95,00 \$/.test(g('stop'))) bad.push('stop : ' + g('stop'));
+      if (!/PLTR/.test(g('sell'))) bad.push('vente PLTR : ' + g('sell'));
+      if (!/CRM .*absent de l’app/.test(g('buy'))) bad.push('achat CRM : ' + g('buy'));
+      if (d.cnt.buyOk < 2) bad.push('achats déjà dans l’app : ' + d.cnt.buyOk);
+      // la correction du stop enregistre un événement et le nouveau stop
+      const st = JSON.parse(JSON.stringify({ lots: S.lots })); d.out.find(x => x.g === 'stop').fix(st);
+      const nv = st.lots.find(l => l.ticker === 'NVDA'); if (nv.stopCurrent !== 95 || !nv.events.some(e => e.type === 'stop' && e.to === 95)) bad.push('correction du stop');
+      // carte du tableau de bord : niveau de marge et alerte
+      tab = 'dash'; render(); const c = $('.m5'), tx = c ? c.textContent.replace(/\s+/g, ' ') : '';
+      if (!/Compte MT5/.test(tx) || !/107 %/.test(tx) || !/Niveau de marge sous 120 %/.test(tx) || !/baisse d’environ/.test(tx) || !/écart/.test(tx)) bad.push('carte : ' + tx.slice(0, 220));
+      // relevé automatique : pas pendant la séance US (heure du serveur), oui la nuit ; jamais deux fois ni à la place d'un relevé saisi
+      if (mt5AutoSnap(M) || S.snapshots.length) bad.push('relevé pendant la séance');
+      const tue = D.find(x => wdOf(x) === 2), mon = addDays(tue, -1);
+      const night = Object.assign({}, M, { gen: { date: tue, time: '02:10:00' } });
+      if (!mt5AutoSnap(night) || S.snapshots.length !== 1 || S.snapshots[0].date !== mon || S.snapshots[0].netValue !== 1482 || S.snapshots[0].src !== 'mt5-auto') bad.push('relevé de la nuit : ' + JSON.stringify(S.snapshots));
+      if (mt5AutoSnap(night)) bad.push('relevé en double');
+      const late = Object.assign({}, M, { gen: { date: tue, time: '23:30:00' } }); S.snapshots.push({ id: 'man', date: tue, netValue: 1500 });
+      if (mt5AutoSnap(late) || S.snapshots.find(x => x.date === tue).netValue !== 1500) bad.push('relevé saisi remplacé');
+      // l'écran de comparaison s'ouvre sur les données en direct
+      tab = 'set'; render(); if (!/MetaTrader en direct/.test($('#view').textContent)) bad.push('réglages');
+      const b = $('[data-act="mt5-live"]'); if (!b) bad.push('bouton Comparer'); else { b.click(); await wait(30); const box = $('#mt5Diff'); if (!box || !/Stops \(MT5\)/.test(box.textContent)) bad.push('écran : ' + (box ? box.textContent.slice(0, 160) : 'absent')); closeSheet(); }
+    } finally { Radar.mt5 = keepM; tab = 'dash'; }
+    return bad.length ? bad.join(' | ') : true;
+  });
+
   reset(); tab = 'dash';
   return out;
 };
