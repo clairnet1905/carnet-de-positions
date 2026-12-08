@@ -9,13 +9,14 @@
 //| seuil, et rappel ntfy avant la coupure des ordres du courtier.     |
 //| 1.03 : le rappel liste les positions sous leur stop le jour ou     |
 //| leur cloture compte (liste carnet-stops.txt ecrite par l'app).    |
+//| 1.04 : sans position sous le stop, pas de rappel (sauf « rem 1 »). |
 //|                                                                    |
 //| Reglages MetaTrader : Outils > Options > Expert Advisors >         |
 //| « Autoriser WebRequest pour les URL listees » :                    |
 //|   https://api.github.com   et   https://ntfy.sh                    |
 //+------------------------------------------------------------------+
 #property copyright   "Carnet de positions"
-#property version     "1.03"
+#property version     "1.04"
 #property description "Lecture seule : envoie le compte, les positions et l'historique a l'app Carnet de positions (Gist prive). Aucun ordre."
 
 input string GithubToken = "";    // Jeton GitHub (droit gist), le meme que l'app
@@ -41,6 +42,7 @@ datetime g_stopsAt  = 0;     // heure locale de la derniere lecture reussie
 string   g_stopsDay = "";    // jour (heure serveur) de la derniere lecture
 int      g_stopsN   = -1;    // nombre de stops lus (-1 : jamais lue)
 bool     g_stopsOn  = true;  // alerte activee dans l'app
+bool     g_rem      = false; // rappel meme sans position sous le stop (case de l'app)
 string   g_hol      = " ";   // jours feries NYSE " AAAA-MM-JJ ... "
 string   g_early    = " ";   // seances courtes (cloture a 13 h a New York)
 string   g_sb[], g_st[], g_sf[];
@@ -134,7 +136,7 @@ string BuildJson()
    datetime now = TimeCurrent();                 // heure du serveur
    datetime from = now - (datetime)(HistoryDays * 86400);
    double eq = AccountInfoDouble(ACCOUNT_EQUITY), mg = AccountInfoDouble(ACCOUNT_MARGIN);
-   string j = "{\"v\":1,\"src\":\"ea\",\"ver\":\"1.03\",\"stops\":" + IntegerToString(g_stopsN) + ",\"sent\":" + IntegerToString((long)TimeGMT())
+   string j = "{\"v\":1,\"src\":\"ea\",\"ver\":\"1.04\",\"stops\":" + IntegerToString(g_stopsN) + ",\"sent\":" + IntegerToString((long)TimeGMT())
               + ",\"acct\":" + Q(IntegerToString(AccountInfoInteger(ACCOUNT_LOGIN)))
               + ",\"gen\":{\"date\":" + Q(Dt(now)) + ",\"time\":" + Q(Tm(now)) + "}"
               + ",\"from\":" + Q(Dt(from)) + ",\"to\":" + Q(Dt(now))
@@ -327,13 +329,14 @@ bool LoadStops()
    string lines[];
    int n = StringSplit(c, '\n', lines), k = 0;
    ArrayResize(g_sb, 0); ArrayResize(g_st, 0); ArrayResize(g_sf, 0); ArrayResize(g_sv, 0);
-   g_stopsOn = true; g_hol = " "; g_early = " ";
+   g_stopsOn = true; g_rem = false; g_hol = " "; g_early = " ";
    for(int i = 0; i < n; i++)
      {
       string f[];
       int m = StringSplit(lines[i], ' ', f);
       if(m < 1) continue;
       if(f[0] == "on") { g_stopsOn = m < 2 || f[1] != "0"; continue; }
+      if(f[0] == "rem") { g_rem = m >= 2 && f[1] == "1"; continue; }
       if(f[0] == "hol" || f[0] == "early")
         {
          string l = " ";
@@ -429,6 +432,12 @@ void CutReminder()
    string hm = TimeToString(lastLocal, TIME_MINUTES);
    int n = 0;
    string hits = (g_stopsOn && g_stopsN > 0) ? StopHits(srv, n) : "";
+   if(n == 0 && g_stopsN >= 0 && !g_rem)
+     {
+      g_remDay = day;   // rien a vendre ce soir : pas de rappel (case « Rappel ... meme les jours sans position sous le stop » dans l'app)
+      Print("CarnetSync : aucune position sous son stop pour la cloture de ce soir, pas de rappel");
+      return;
+     }
    int code;
    if(n > 0)
       code = Ntfy("Sous le stop \\u00b7 ordres jusqu'\\u00e0 " + hm, hits + "\\nCours MetaTrader \\u00e0 l'instant. Rien n'est vendu \\u00e0 votre place.", 5, "rotating_light");
