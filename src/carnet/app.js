@@ -2011,7 +2011,7 @@ function tonightCard() {
     <div class="tnr"><span>Résultats d’ici le ${fmtDate(nextD)} : ${earnT.length ? '<b>' + earnT.map(esc).join(', ') + '</b>' : 'aucun'}</span>${earnT.length ? '<button class="btn sm" data-act="go-tab" data-tab="earn">Voir</button>' : '<small>ok</small>'}</div>
     ${(D => D.length ? `<div class="tnr"><span>Dividendes d’ici ${DIV_DAYS} jours : ${D.map(([t, d]) => `<b>${esc(t)}</b> ${dm(d.ex)} <span class="pos">${usd(d.amt * remT(t), true)}</span>`).join(' · ')}<br><small>le cours baisse d’autant à l’ouverture : pas une cassure</small></span><small>info</small></div>` : '')([...new Set(open.map(l => l.ticker))].map(t => [t, divSoon(t)]).filter(x => x[1]).sort((a, b) => a[1].ex < b[1].ex ? -1 : 1))}
     <div class="tnr"><span>Santé des données : ${H.length ? esc(H[0].title.replace(/<[^>]+>/g, '')) + (H.length > 1 ? ` <small>+ ${H.length - 1}</small>` : '') : 'tout est bon'}</span>${H.length ? '<button class="btn sm" data-act="go-health">Voir</button>' : '<small>ok</small>'}</div>
-    ${S.lots.some(l => !l.demo) ? `<div class="tnr"><span>Historique MT5 : ${S.settings.mt5 && S.settings.mt5.upTo ? 'importé jusqu’au ' + fmtDate(S.settings.mt5.upTo) : 'jamais importé'}</span><button class="btn sm" data-act="mt5-import">Importer</button></div>` : ''}
+    ${S.lots.some(l => !l.demo) ? (M5 => M5 && M5.sum && mt5Age(M5) < 2880 ? `<div class="tnr"><span>MetaTrader en direct (${mt5AgeTxt(mt5Age(M5))}) : ${(n => n ? `<b>${n} écart(s)</b> avec l’app` : 'aucun écart avec l’app')(mt5DiffCount(M5))}</span><button class="btn sm" data-act="mt5-live">Comparer</button></div>` : `<div class="tnr"><span>Historique MT5 : ${S.settings.mt5 && S.settings.mt5.upTo ? 'importé jusqu’au ' + fmtDate(S.settings.mt5.upTo) : 'jamais importé'}</span><button class="btn sm" data-act="mt5-import">Importer</button></div>`)(mt5Data()) : ''}
     <div class="tnr"><span>Risque : ${over.length ? `<b class="neg">${esc(over.join(' · '))}</b>` : 'dans vos limites'}</span>${over.length ? '<button class="btn sm" data-act="risk-set">Limites</button>' : '<small>ok</small>'}</div>
   </section>`;
 }
@@ -2893,6 +2893,7 @@ function viewDash(part) {
   ${healthBanner()}
   ${earnCard()}
   ${liveBar()}
+  ${mt5Card()}
   ${riskCard()}
   ${marketCard()}
   ${breadthCard()}
@@ -3537,6 +3538,7 @@ function viewSettings() {
       <div class="row fld wide"><button type="submit" class="btn primary">Enregistrer les réglages</button></div>
     </form>
   </section>
+  ${mt5SetupCard()}
   <div class="grid2">
   <section class="card">
     <div class="sec-head"><h2>Versements, retraits et rattrapages</h2><div class="row"><button class="btn sm" data-act="mt5-import">Import MT5</button><button class="btn sm" data-act="add-catchup">Rattrapage</button><button class="btn sm primary" data-act="add-flow">Ajouter</button></div></div>
@@ -4078,6 +4080,73 @@ async function pdfText(file) {
   }
   return out.join('\n');
 }
+// ----- Compte MT5 en direct : programme CarnetSync de MetaTrader (lecture seule), lu par pullMt5 (stockage) -----
+// Même forme que le rapport d'historique : la comparaison et les corrections existantes servent telles quelles.
+function mt5LiveRep(M) {
+  if (!M || !M.sum) return null;
+  const symIn = c => (String(c || '').match(/([A-Z0-9][A-Z0-9-]*(?:\.[A-Z0-9]+)*\.[A-Z]{2,})\s*$/) || [])[1] || null;
+  return { live: true, acct: M.acct || null, gen: M.gen || null, from: M.from || null, to: M.to || null, days: M.days || null,
+    deals: (M.deals || []).map(d => Object.assign({ bal: null }, d)),
+    ops: (M.ops || []).map(o => Object.assign({ bal: null }, o, { sym: o.sym || symIn(o.comment), pos: o.pos && o.pos !== '0' ? o.pos : null })),
+    open: (M.open || []).map(p => Object.assign({}, p)), sum: M.sum };
+}
+const mt5Age = M => M && M.sent ? Math.max(0, (Date.now() / 1000 - M.sent) / 60) : null;   // minutes
+const mt5AgeTxt = m => m < 1 ? 'à l’instant' : m < 60 ? `il y a ${Math.round(m)} min` : m < 2880 ? `il y a ${fmtNum(m / 60, 0)} h` : `il y a ${fmtNum(m / 1440, 0)} jours`;
+// Relevé du jour automatique : hors séance US (heure du serveur MT5, séance 16 h 30 – 23 h), une fois par séance close,
+// jamais à la place d'un relevé déjà saisi. Sert de recalage de la performance (un seul écart, compté ce jour-là).
+function mt5AutoSnap(M) {
+  if (!M || !M.sum || !(M.sum.equity > 0) || S.settings.mt5Auto === false || !S.lots.some(l => !l.demo)) return false;
+  const g = M.gen; if (!g || !/^\d{4}-\d\d-\d\d$/.test(g.date || '') || !g.time) return false;
+  const t = String(g.time).slice(0, 5), wd = wdOf(g.date);
+  if (wd >= 1 && wd <= 5 && t >= '16:30' && t < '23:00') return false;
+  const D = mt5SnapDate({ gen: { date: g.date, time: t }, to: g.date });
+  if (S.snapshots.some(x => x.date === D)) return false;
+  const mu = isNum(M.sum.margin) ? M.sum.margin : null;
+  S.snapshots.push({ id: uid(), date: D, netValue: Core.roundTo(M.sum.equity, 2), marginUsed: mu, marginAvail: mu == null ? null : Core.roundTo(M.sum.equity - mu, 2),
+    swap: Core.roundTo((M.open || []).reduce((a, p) => a + (p.swap || 0), 0), 2), src: 'mt5-auto' });
+  save(); return true;
+}
+const mt5DiffMemo = { k: '', n: 0 };
+function mt5DiffCount(M) {
+  const k = M.sent + '|' + S.updatedAt;
+  if (mt5DiffMemo.k !== k) { let n = 0; try { n = mt5Diff(mt5LiveRep(M), mt5Since()).out.filter(x => x.g !== 'acct' && x.g !== 'px').length; } catch (e) {} Object.assign(mt5DiffMemo, { k, n }); }
+  return mt5DiffMemo.n;
+}
+const MT5_ALERT = () => isNum(S.settings.mt5Alert) ? S.settings.mt5Alert : 120;
+function mt5Card() {
+  const M = mt5Data(); if (!M || !M.sum || hasDemo()) return '';
+  const s = M.sum, age = mt5Age(M), lvl = s.level, lim = MT5_ALERT(), warnMin = S.settings.marginMin || 150, call = s.call > 0 ? s.call : 100;
+  const expo = (M.open || []).reduce((a, p) => a + (p.vol || 0) * (p.mkt || 0), 0);
+  const room = s.margin > 0 && expo > 0 ? (s.equity - s.margin * call / 100) / expo * 100 : null;   // baisse des positions avant l'appel de marge
+  const zone = !(lvl > 0) ? '' : lvl < lim ? 'neg' : lvl < warnMin ? 'warn' : 'pos';
+  const since30 = addDays(todayISO(), -30), comm = (M.deals || []).filter(d => d.date >= since30).reduce((a, d) => a + (d.comm || 0) + (d.fee || 0), 0);
+  const sw = (M.open || []).reduce((a, p) => a + (p.swap || 0), 0), n = mt5DiffCount(M);
+  const tile = (l, v, sub, c) => `<div><small>${l}</small><b class="num ${c || ''}">${v}</b><small>${sub}</small></div>`;
+  return `<section class="card m5"><div class="sec-head"><h2>Compte MT5 <small>· ${mt5AgeTxt(age)}</small></h2><button class="btn sm" data-act="mt5-live">${n ? `Comparer · ${n} écart(s)` : 'Comparer'}</button></div>
+    <div class="m5g">${tile('Valeur nette', usd(s.equity), 'solde ' + usd(s.balance))}${tile('Marge utilisée', usd(s.margin), 'libre ' + usd(isNum(s.free) ? s.free : s.equity - s.margin))}${tile('Niveau de marge', lvl > 0 ? fmtNum(lvl, 0) + ' %' : '—', `appel de marge à ${fmtNum(call, 0)} %`, zone)}${tile('Swap en cours', usd(sw, true), 'commissions 30 j ' + usd(comm, true), sw < 0 ? 'neg' : '')}</div>
+    ${lvl > 0 && lvl < lim ? `<p class="m5al">Niveau de marge sous ${fmtNum(lim, 0)} %${room != null ? ` : une baisse d’environ ${fmtNum(Math.max(0, room), 1)} % de vos positions suffit à déclencher l’appel de marge` : ''}.</p>` : ''}
+    ${age > 30 ? `<p class="hint">Dernières données de MetaTrader ${mt5AgeTxt(age)} : MetaTrader est-il ouvert sur le Mac, avec le programme CarnetSync sur un graphique ?</p>` : ''}
+    <p class="hint" style="margin:6px 0 0">Envoyé par MetaTrader (programme CarnetSync, lecture seule) : ${(M.open || []).length} position(s). « Comparer » liste les écarts avec l’app ; rien ne change sans votre clic.</p></section>`;
+}
+function mt5SetupCard() {
+  const M = mt5Data(), on = M && M.sum, repo = repoInfo();
+  return `<section class="card"><div class="sec-head"><h2>MetaTrader en direct</h2>${on ? '<button class="btn sm" data-act="mt5-live">Comparer</button>' : ''}</div>
+    <p class="lead">${on ? `Reçu ${mt5AgeTxt(mt5Age(M))} · ${(M.open || []).length} position(s) · ${(M.deals || []).length} transaction(s) sur ${M.days || '?'} jours.` : 'Pas encore de données : installez le programme CarnetSync dans MetaTrader (une fois).'}</p>
+    <details class="more" ${on ? '' : 'open'}><summary>Installer le programme CarnetSync</summary>
+    <ol class="steps">
+      <li>Téléchargez <a href="${repo}/blob/main/mt5/CarnetSync.mq5" target="_blank" rel="noopener">CarnetSync.mq5</a>. Lecture seule : il ne contient aucune fonction d’ordre.</li>
+      <li>MetaTrader : Fichier › Ouvrir le dossier des données › MQL5 › Experts, déposez-y le fichier. Ouvrez-le dans MetaEditor et compilez (F7).</li>
+      <li>Outils › Options › Expert Advisors : cochez « Autoriser WebRequest pour les URL listées » et ajoutez <code>https://api.github.com</code> et <code>https://ntfy.sh</code>.</li>
+      <li>Glissez CarnetSync sur un graphique. Onglet Entrées : collez le jeton GitHub et, pour l’alerte de marge, le canal ntfy. Le trading algorithmique peut rester désactivé.</li>
+    </ol>
+    <div class="row"><button class="btn sm" data-act="mt5-copy-token">Copier le jeton GitHub</button>${S.settings.ntfy && S.settings.ntfy.topic ? '<button class="btn sm" data-act="mt5-copy-ntfy">Copier le canal ntfy</button>' : ''}</div>
+    <p class="hint">Copié sur l’iPhone, le jeton se colle sur le Mac (presse-papiers partagé d’Apple). MetaTrader doit rester ouvert : il envoie le compte toutes les 5 minutes et à chaque ordre exécuté. Chaque nuit, la valeur nette devient le relevé du jour (recalage de la performance).</p></details></section>`;
+}
+function copyText(v, what) {
+  if (!v) { toast(what + ' : rien à copier sur cet appareil'); return; }
+  if (navigator.clipboard) navigator.clipboard.writeText(v).then(() => toast(what + ' copié'), () => toast('Copie refusée par le navigateur'));
+  else toast('Copie impossible sur ce navigateur');
+}
 // Le solde de chaque ligne doit suivre le précédent : sinon une ligne n'a pas été lue.
 function mt5Breaks(rep) {
   const ev = rep.deals.map(d => [d.date + d.time + d.id, d.profit + d.comm + d.fee + d.swap, d.bal]).concat(rep.ops.map(o => [o.date + o.time + o.id, o.amount, o.bal])).sort((a, b) => a[0] < b[0] ? -1 : 1);
@@ -4092,6 +4161,7 @@ function mt5Since() {
 const mt5SnapDate = rep => !rep.gen ? rep.to : lastWeekday(wdOf(rep.gen.date) >= 1 && wdOf(rep.gen.date) <= 5 && rep.gen.time < '23:00' ? addDays(rep.gen.date, -1) : rep.gen.date);
 // Écarts entre le rapport et le carnet. Chaque ligne : { g (groupe), txt, on (cochée par défaut), fix (st => void) } ; sans fix : information.
 function mt5Diff(rep, since) {
+  if (rep.live && rep.from && since < rep.from) since = rep.from;   // historique envoyé par MetaTrader : rien avant sa première date
   const real = S.lots.filter(l => !l.demo), have = new Set(real.map(l => l.ticker));
   const tk = sym => { if (have.has(sym)) return sym; const b = Core.mt5Ticker(sym); return b; };
   const out = [], ign = new Set(), used = new Set(), pend = {}, lotSw = new Map(), simRem = {}, cnt = { pxOk: 0, sellOk: 0, buyOk: 0, divOk: 0, opOk: 0, openOk: 0 };
@@ -4185,6 +4255,14 @@ function mt5Diff(rep, since) {
       out.push({ g: 'open', txt: `<b>${esc(t)}</b> : prix d’entrée ${usd(A[0][0].price)} → <b>${usd(v)}</b> (MT5)`, on: false, fix: st => { L(id)(st).price = v; } });
     } else cnt.openOk++;
   }
+  // Stops (données envoyées par MetaTrader) : l'ordre stop réel de MT5 contre le stop de l'app, quand une seule position de l'app correspond.
+  for (const t of Object.keys(mt)) {
+    const A = appOpen[t] || [], sls = [...new Set(mt[t].map(p => p.sl).filter(v => v > 0))]; if (A.length !== 1 || sls.length !== 1) continue;
+    const sl = sls[0], l = A[0][0], cur = l.stopCurrent;
+    if (isNum(cur) && Math.abs(cur - sl) <= Math.max(0.005, sl * 0.0005)) { cnt.stopOk = (cnt.stopOk || 0) + 1; continue; }
+    out.push({ g: 'stop', txt: `<b>${esc(t)}</b> : stop de l’app ${isNum(cur) ? usd(cur) : 'aucun'} → <b>${usd(sl)}</b> (MT5)`, on: true,
+      fix: st => { const x = L(l.id)(st); x.events.push({ id: uid(), type: 'stop', date: todayISO(), from: isNum(x.stopCurrent) ? x.stopCurrent : null, to: sl, note: 'Stop de MT5' }); x.stopCurrent = sl; } });
+  }
   // Contrôle des cours : dernier cours de l'app contre le cours MT5 du rapport (écart au-delà de 0,5 %).
   for (const t of Object.keys(mt)) {
     const P = mt[t], mkt = P[0].mkt, lp = Core.lastPrice(S.prices, t, D); if (!(mkt > 0) || !lp || !appOpen[t]) continue;
@@ -4220,7 +4298,7 @@ function mt5AppAcct(st, D, rep) {
   return { bal: a.equity - a.unreal - rep.open.reduce((x, p) => x + p.swap, 0), eq: a.equity, margin: a.margin };
 }
 let mt5Cur = null;
-const MT5_G = [['sell', 'Ventes absentes de l’app'], ['buy', 'Achats absents de l’app'], ['div', 'Dividendes'], ['op', 'Autres opérations du compte'], ['fee', 'Commissions réelles'], ['swap', 'Swap réel'], ['open', 'Positions ouvertes'], ['px', 'Cours de clôture (MT5)'], ['acct', 'Compte']];
+const MT5_G = [['sell', 'Ventes absentes de l’app'], ['buy', 'Achats absents de l’app'], ['div', 'Dividendes'], ['op', 'Autres opérations du compte'], ['fee', 'Commissions réelles'], ['swap', 'Swap réel'], ['open', 'Positions ouvertes'], ['stop', 'Stops (MT5)'], ['px', 'Cours de clôture (MT5)'], ['acct', 'Compte']];
 function mt5Render(form) {
   const box = $('#mt5Diff'); if (!box || !mt5Cur) return;
   const since = F(form, 'since') || mt5Since();
@@ -4232,7 +4310,7 @@ function mt5Render(form) {
   const st = JSON.parse(JSON.stringify({ lots: S.lots, flows: S.flows, snapshots: S.snapshots, prices: S.prices, settings: S.settings }));
   for (const i of pick) d.out[i].fix(st);
   const A = mt5AppAcct(st, d.D, rep), c = d.cnt;
-  const ok = { sell: c.sellOk && `${c.sellOk} déjà dans l’app`, buy: c.buyOk && `${c.buyOk} déjà dans l’app`, div: c.divOk && `${c.divOk} déjà dans l’app`, op: c.opOk && `${c.opOk} déjà dans l’app`, open: c.openOk && `${c.openOk} identiques`, px: c.pxOk && `${c.pxOk} cours identiques à MT5 (écart ≤ 0,5 %)` };
+  const ok = { sell: c.sellOk && `${c.sellOk} déjà dans l’app`, buy: c.buyOk && `${c.buyOk} déjà dans l’app`, div: c.divOk && `${c.divOk} déjà dans l’app`, op: c.opOk && `${c.opOk} déjà dans l’app`, open: c.openOk && `${c.openOk} identiques`, stop: c.stopOk && `${c.stopOk} identiques`, px: c.pxOk && `${c.pxOk} cours identiques à MT5 (écart ≤ 0,5 %)` };
   const row = (x, i) => `<div class="tnr"><span>${x.txt}</span>${x.fix ? `<input type="checkbox" name="mt5i" value="${i}" ${mt5Cur.off.has(i) ? '' : 'checked'} aria-label="Appliquer">` : x.lot ? `<button type="button" class="btn sm" data-act="open-lot" data-lot="${x.lot}">Voir</button>` : '<small>à vérifier</small>'}</div>`;
   const gap = (a, b) => Math.abs(a - b) < 0.015 ? '<span class="pill win">ok</span>' : `<span class="pill warn">écart ${usd(a - b, true)}</span>`;
   box.innerHTML = MT5_G.map(([g, lab]) => { const xs = d.out.map((x, i) => [x, i]).filter(([x]) => x.g === g); if (!xs.length && !ok[g]) return '';
@@ -4262,9 +4340,9 @@ function sheetMt5() {
 function sheetMt5Diff(rep) {
   const prev = S.settings.mt5, br = mt5Breaks(rep);
   mt5Cur = { rep, since: null };
-  openSheet({ title: 'Historique MT5 · ' + fmtDate(rep.to), ok: 'Appliquer', noFocus: true,
+  openSheet({ title: rep.live ? 'Compte MT5 · en direct' : 'Historique MT5 · ' + fmtDate(rep.to), ok: 'Appliquer', noFocus: true,
     body: `<p class="lead">Compte ${esc(rep.acct || '?')} · ${fmtDate(rep.from)} → ${fmtDate(rep.to)} · ${rep.deals.length} transaction(s), ${rep.open.length} position(s) ouverte(s).</p>
-      ${br ? `<div class="banner warn"><span>${br} ligne(s) mal lue(s) : le solde ne suit pas. Vérifiez les lignes proposées.</span></div>` : '<p class="hint">Rapport lu en entier : chaque solde suit le précédent.</p>'}
+      ${rep.live ? `<p class="hint">Données envoyées par MetaTrader ${mt5AgeTxt(mt5Age(mt5Data()))} (programme CarnetSync), sans import : ${rep.days || '?'} derniers jours d’historique.</p>` : br ? `<div class="banner warn"><span>${br} ligne(s) mal lue(s) : le solde ne suit pas. Vérifiez les lignes proposées.</span></div>` : '<p class="hint">Rapport lu en entier : chaque solde suit le précédent.</p>'}
       ${prev && prev.acct && rep.acct && prev.acct !== rep.acct ? `<div class="banner warn"><span>Autre compte que le dernier import (${esc(prev.acct)}).</span></div>` : ''}
       <div class="fields">${dateInp('since', 'Comparer après le', mt5Since())}</div>
       <p class="hint">Avant cette date, tout a déjà été rapproché (dernier import ou ligne de rattrapage).</p>
@@ -4660,6 +4738,9 @@ document.addEventListener('click', e => {
     case 'add-flow': sheetFlow(); break;
     case 'add-catchup': sheetCatchup(); break;
     case 'mt5-import': sheetMt5(); break;
+    case 'mt5-live': { const r = mt5LiveRep(mt5Data()); if (r) sheetMt5Diff(r); else toast('Pas encore de données de MetaTrader'); break; }
+    case 'mt5-copy-token': copyText(Store.cfg && Store.cfg.token, 'Jeton GitHub'); break;
+    case 'mt5-copy-ntfy': copyText(S.settings.ntfy && S.settings.ntfy.topic, 'Canal ntfy'); break;
     case 'add-snap': sheetSnap(); break;
     case 'go-health': tab = 'set'; render(); setTimeout(() => { const h = document.getElementById('health'); if (h) h.scrollIntoView({ block: 'start', behavior: 'smooth' }); }, 50); break;
     case 'go-tab': tab = b.dataset.tab; render(); window.scrollTo(0, 0); break;
