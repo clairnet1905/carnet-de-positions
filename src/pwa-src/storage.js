@@ -377,7 +377,15 @@ async function pullSharedRadar(throttle) {
     writeJSON(RADAR_META, Radar.robot);
     Radar.shared = robotFresh(Radar.robot);
     if (tab !== 'calc') render();
-  } finally { Store.radarBusy = false; }
+  } finally { Store.radarBusy = false; robotCloses(); }
+}
+// Clôtures du robot pour les positions sans cours du soir (voir importRobotCloses) : après chaque lecture de l'historique partagé.
+async function robotCloses() {
+  try {
+    await loadRadarCache();
+    const got = importRobotCloses();
+    if (got.length) save('Clôtures du soir (robot) : ' + got.length + ' action(s)');
+  } catch (e) {}
 }
 
 // ----- Notifications push -----
