@@ -830,6 +830,42 @@ function importEU(E) {
   if (done.length) save('Cours européens EODHD : ' + done.join(', '));
   return done;
 }
+// Clôtures du robot pour vos positions (actions américaines suivies par le radar, Twelve Data) : les séances sans cours enregistré
+// depuis le dernier cours connu reçoivent la clôture de l'historique du radar. La valeur du compte et la case « Jour » restent à jour
+// même si l'app n'a pas été ouverte après la clôture sur un appareil qui a la clé Finnhub. Rien n'est écrasé (cours saisi, Finnhub,
+// EODHD) ; jamais pour une action en saisie manuelle ou avec un code EODHD (EL = Essilor alors que le radar suit Estée Lauder) ;
+// rien non plus si la clôture s'écarte de plus de 25 % du dernier cours connu (autre société sous le même symbole).
+const ROBOT_DAYS = 30, ROBOT_JUMP = 0.25;
+function importRobotCloses() {
+  const man = manualSet(), eod = S.settings.eodSym || {}, ls = lastSession(Date.now()), from = addDays(todayISO(), -ROBOT_DAYS), done = [], lots = {};
+  for (const l of S.lots) if (!l.demo && !Core.lotState(l).closed) (lots[l.ticker] = lots[l.ticker] || []).push(l);
+  for (const t in lots) {
+    if (man.has(String(t).toUpperCase()) || eod[t]) continue;
+    const w = S.watch.find(x => x.ticker === t && !x.idx), h = w && Radar.hist[symOf(w)];
+    if (!h || !Array.isArray(h.bars) || !h.bars.length) continue;
+    const own = (S.prices[t] || []).filter(x => !x.demo).sort((a, b) => a.date < b.date ? -1 : 1), have = new Set(own.map(x => x.date)), lastP = own[own.length - 1];
+    const first = lots[t].map(l => l.date).sort()[0];
+    let start = first > from ? first : from;
+    if (lastP && lastP.date >= start) start = addDays(lastP.date, 1);
+    const add = h.bars.filter(b => b[0] >= start && b[0] <= ls && !have.has(b[0]) && b[1] > 0);
+    if (!add.length) continue;
+    const ref = lastP ? lastP.price : lots[t][0].price;
+    if (ref > 0 && Math.abs(add[0][1] / ref - 1) > ROBOT_JUMP) continue;
+    for (const b of add) addPrice(t, b[0], Core.roundTo(b[1], 4), false, 'auto');
+    done.push(t);
+  }
+  return done;
+}
+// Bandeau « Valorisation datée » : nomme les positions dont le dernier cours est trop ancien (souvent une action à saisir à la main).
+function staleBanner(ref) {
+  if (!ref.stale) return '';
+  const today = todayISO(), lim = S.settings.staleDays, old = [];
+  for (const t of [...new Set(S.lots.filter(l => !l.demo && !Core.lotState(l).closed).map(l => l.ticker))].sort()) {
+    const p = Core.lastPrice(S.prices, t); if (!p || Core.days(p.date, today) > lim) old.push(t);
+  }
+  const who = old.length ? ` : dernier cours ancien pour ${old.slice(0, 5).map(esc).join(', ')}${old.length > 5 ? ` et ${old.length - 5} autre(s)` : ''}. Mettez ${old.length > 1 ? 'ces cours' : 'ce cours'} à jour ou saisissez la valeur du courtier.` : '. Mettez à jour les cours ou saisissez la valeur du courtier.';
+  return `<div class="banner warn"><span>Valorisation datée de ${ref.age} jours (${fmtDate(ref.date)})${who}</span><button class="btn sm" data-act="prices">Mettre à jour</button></div>`;
+}
 
 // ---------- Radar SMA : historique Twelve Data, SMA journalière / hebdo / mensuelle, alertes de clôture ----------
 // La liste suivie (S.watch) est synchronisée ; l'historique reste sur l'appareil (IndexedDB), une requête par action et par jour.
@@ -2950,10 +2986,10 @@ function viewDash(part) {
   ${marketCard()}
   ${breadthCard()}
   ${sectEtfCard()}
-  ${ref.stale ? `<div class="banner warn"><span>Valorisation datée de ${ref.age} jours (${fmtDate(ref.date)}). Mettez à jour les cours ou saisissez la valeur du courtier.</span><button class="btn sm" data-act="prices">Mettre à jour</button></div>` : ''}
+  ${staleBanner(ref)}
   <p class="hint" style="text-align:center">Performance, diversification et statistiques : onglet <button class="lnk" data-tab="ana">Analyse</button>.</p>`;
   return `${demoBanner()}
-  ${ref.stale ? `<div class="banner warn"><span>Valorisation datée de ${ref.age} jours (${fmtDate(ref.date)}). Mettez à jour les cours ou saisissez la valeur du courtier.</span><button class="btn sm" data-act="prices">Mettre à jour</button></div>` : ''}
+  ${staleBanner(ref)}
   ${acctCard(ref)}
   ${sectorCard()}
   ${lb ? `<div class="banner info"><span>Courtier au ${fmtDate(lb.date)} : <strong class="num">${usd(lb.netValue)}</strong>${isNum(lb.marginAvail) ? `, marge disponible <span class="num">${usd(lb.marginAvail)}</span>` : ''}. ${gap}</span></div>` : ''}
