@@ -113,7 +113,9 @@ function readBase() { try { const t = localStorage.getItem(BASE_KEY); return t ?
 // seul un élément modifié des deux côtés prend la version de l'appareil modifié le plus récemment.
 function mergeState(base, loc, rem) {
   const J = JSON.stringify, locWins = loc.updatedAt > rem.updatedAt;
-  const pick = (b, l, r) => J(l) === J(r) ? r : b !== undefined && J(b) === J(l) ? r : b !== undefined && J(b) === J(r) ? l : locWins ? l : r;
+  // known : la base existe, donc une valeur absente de la base est une vraie absence (réglage ajouté depuis d'un seul côté) ;
+  // sans cela, l'appareil modifié le plus récemment effaçait les réglages ajoutés sur l'autre (ex. code EODHD EL.PA).
+  const pick = (b, l, r, known) => { const k = known || b !== undefined; return J(l) === J(r) ? r : k && J(b) === J(l) ? r : k && J(b) === J(r) ? l : locWins ? l : r; };
   const list = (B, L, R, key) => {
     const mb = new Map((B || []).map(x => [key(x), x])), ml = new Map(L.map(x => [key(x), x])), mr = new Map(R.map(x => [key(x), x])), out = [];
     for (const k of new Set([...mr.keys(), ...ml.keys()])) {
@@ -131,8 +133,8 @@ function mergeState(base, loc, rem) {
     if (v.length) out.prices[t] = v;
   }
   out.settings = {};
-  for (const k of new Set([...Object.keys(rem.settings), ...Object.keys(loc.settings)])) out.settings[k] = pick(base ? base.settings[k] : undefined, loc.settings[k], rem.settings[k]);
-  out.push = { vapid: pick(base ? base.push.vapid : undefined, loc.push.vapid, rem.push.vapid), subs: list(base && base.push.subs, loc.push.subs, rem.push.subs, id) };
+  for (const k of new Set([...Object.keys(rem.settings), ...Object.keys(loc.settings)])) out.settings[k] = pick(base ? base.settings[k] : undefined, loc.settings[k], rem.settings[k], !!base);
+  out.push = { vapid: pick(base ? base.push.vapid : undefined, loc.push.vapid, rem.push.vapid, !!base), subs: list(base && base.push.subs, loc.push.subs, rem.push.subs, id) };
   // Largeur du radar mémorisée jour après jour : union des deux appareils, par date (celle de cet appareil en cas de doublon).
   const bm = new Map([...((rem.breadth && rem.breadth.rows) || []), ...((loc.breadth && loc.breadth.rows) || [])].map(r => [r[0], r]));
   out.breadth = { v: 1, rows: [...bm.values()].sort((a, b) => a[0] < b[0] ? -1 : 1) };
