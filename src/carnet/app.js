@@ -806,9 +806,12 @@ function eodPanel() {
   const eod = S.settings.eodSym || {}, list = eodCandidates();
   if (!list.length) return '';
   const last = t => { const p = (S.prices[t] || []).filter(x => x.src === 'eod').pop(); return p ? ` · dernier : ${fmtWd(p.date)} ${fmtNum(p.price, 2)}` : ''; };
+  // Code proposé (EOD_GUESS) mais pas encore enregistré : le champ est pré-rempli, le robot ne l'utilise pas tant qu'il n'est pas enregistré.
+  const guess = list.filter(t => !eod[t] && EOD_GUESS[t]);
   return `<h3 style="margin:16px 0 4px">Cours européens automatiques (EODHD)</h3>
     <p class="hint">Le robot récupère la clôture de ces actions vers 17 h 35 et le soir, puis l’app l’enregistre : plus de saisie. Indiquez le code EODHD (ticker + place : .PA Paris, .AS Amsterdam, .XETRA Francfort, .MI Milan). Laissez vide pour continuer à saisir à la main. La clé EODHD se met dans GitHub, jamais dans l’app : <a href="${repoInfo()}/settings/secrets/actions/new" target="_blank" rel="noopener">Secrets › New repository secret</a>, nom <b>EODHD_KEY</b>.</p>
-    <div class="fields">${list.map(t => `<div class="fld"><label for="eod-${esc(t)}">${esc(t)}<small>${last(t)}</small></label><input id="eod-${esc(t)}" data-eod="${esc(t)}" value="${esc(eod[t] || EOD_GUESS[t] || '')}" placeholder="ex. ${esc(t)}.PA" autocapitalize="characters" autocomplete="off" spellcheck="false"></div>`).join('')}</div>
+    <div class="fields">${list.map(t => `<div class="fld"><label for="eod-${esc(t)}">${esc(t)}<small>${eod[t] ? last(t) : EOD_GUESS[t] ? ' · proposé, pas encore enregistré' : last(t)}</small></label><input id="eod-${esc(t)}" data-eod="${esc(t)}" value="${esc(eod[t] || EOD_GUESS[t] || '')}" placeholder="ex. ${esc(t)}.PA" autocapitalize="characters" autocomplete="off" spellcheck="false"></div>`).join('')}</div>
+    ${guess.length ? `<p class="hint warn-t">${guess.map(esc).join(', ')} : code proposé mais pas encore enregistré, le robot ne récupère pas ${guess.length > 1 ? 'ces cours' : 'ce cours'}. Touchez « Enregistrer les codes ».</p>` : ''}
     <div class="row"><button class="btn sm" data-act="eod-save">Enregistrer les codes</button></div>`;
 }
 // Clôtures EODHD du robot (Gist du radar, « carnet-eu.json ») : ajoutées aux cours, sans écraser un cours que vous avez saisi.
