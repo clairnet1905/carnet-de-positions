@@ -581,6 +581,31 @@ window.__appTests = async function () {
     return got.join() === 'EL,WKL' ? true : 'import : ' + got;
   });
 
+  await t('Clôtures du robot : positions sans cours du soir complétées, rien d’écrasé, EL et saut de cours exclus, bandeau nommé', async () => {
+    const D = days(12), ls = lastSession(Date.now()), bad = [];
+    S.settings.manualTickers = ['EL'];
+    S.watch = ['AAA', 'EL', 'BBB', 'CCC', 'ZZZ'].map((x, i) => ({ id: 'w' + i, ticker: x, period: 50, tf: 'D', sym: '' }));
+    S.lots = [lot({ ticker: 'AAA', date: D[0] }), lot({ ticker: 'EL', date: D[0], price: 190 }), lot({ ticker: 'BBB', date: D[0] }), lot({ ticker: 'CCC', date: D[0], price: 50 }),
+      lot({ ticker: 'DDD', date: D[0] }), lot({ ticker: 'ZZZ', date: D[0], events: [{ type: 'sell', date: D[2], qty: 10, price: 101, fee: 0 }] })];
+    S.prices.AAA = [{ date: D[0], price: 100, src: 'auto' }, { date: D[3], price: 103 }];
+    S.prices.EL = [{ date: D[3], price: 190 }]; S.prices.BBB = [{ date: D[3], price: 100 }]; S.prices.CCC = [{ date: D[3], price: 50 }]; S.prices.ZZZ = [{ date: D[1], price: 101 }];
+    const hist = f => ({ bars: D.map((d, i) => [d, f(i)]).concat([[addDays(ls, 1), 999]]), n: 12, full: 1, last: D[11], adj: adjMode() });
+    Radar.hist.AAA = hist(i => 100 + i); Radar.hist.EL = hist(i => 80 + i); Radar.hist.BBB = hist(i => 200 + i); Radar.hist.CCC = hist(i => 50 + i / 10); Radar.hist.ZZZ = hist(i => 101);
+    const got = importRobotCloses(), want = D.filter(d => d > D[3] && d <= ls);
+    if (got.join() !== 'AAA,CCC') bad.push('actions : ' + got.join());
+    const aaa = S.prices.AAA.map(x => x.date + ':' + x.price + ':' + (x.src || ''));
+    if (aaa[0] !== D[0] + ':100:auto' || aaa[1] !== D[3] + ':103:' || aaa.length !== 2 + want.length) bad.push('AAA : ' + aaa.join(' '));
+    if (want.some(d => !S.prices.AAA.some(x => x.date === d && x.src === 'auto' && x.price === 100 + D.indexOf(d)))) bad.push('clôtures AAA manquantes');
+    if (S.prices.AAA.some(x => x.date > ls || x.date === D[1] || x.date === D[2])) bad.push('AAA hors période : ' + aaa.join(' '));
+    if (S.prices.EL.length !== 1 || S.prices.BBB.length !== 1 || S.prices.ZZZ.length !== 1 || S.prices.DDD) bad.push('EL / saut / clôturée / sans radar modifiés');
+    if (!S.prices.CCC.some(x => x.date === want[want.length - 1] && x.src === 'auto')) bad.push('CCC : ' + JSON.stringify(S.prices.CCC.slice(-2)));
+    if (importRobotCloses().length) bad.push('second import non vide');
+    const b = document.createElement('div'); b.innerHTML = staleBanner({ stale: true, age: 10, date: D[3] });
+    if (!/Valorisation datée de 10 jours .*dernier cours ancien pour BBB, DDD, EL\. Mettez ces cours à jour/.test(b.textContent)) bad.push('bandeau : ' + b.textContent);
+    if (staleBanner({ stale: false })) bad.push('bandeau sans retard');
+    return bad.length ? bad.join(' | ') : true;
+  });
+
   await t('Stop trop serré (mouvement du jour), contexte FRED, capital plein avec position à remplacer', async () => {
     const D = days(60), bad = [];
     S.watch = [{ id: 'wa', ticker: 'AAA', period: 5, tf: 'D', sym: '' }];
