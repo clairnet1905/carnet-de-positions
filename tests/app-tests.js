@@ -581,6 +581,31 @@ window.__appTests = async function () {
     return got.join() === 'EL,WKL' ? true : 'import : ' + got;
   });
 
+  await t('Synchro : un réglage ajouté sur un appareil n’est pas effacé par l’autre (code EODHD), code proposé signalé', async () => {
+    const bad = [], clone = x => normalize(JSON.parse(JSON.stringify(x)));
+    const base = normalize(defaultState()); base.updatedAt = 1000;
+    // Mac : code EL.PA et secteur choisis puis synchronisés ; autre appareil, copie plus ancienne : relevé MT5 enregistré plus tard
+    const rem = clone(base); rem.settings.eodSym = { EL: 'EL.PA' }; rem.settings.sect = { WKL: 'Industrie' }; rem.updatedAt = 2000;
+    const loc = clone(base); loc.snapshots.push({ id: 's1', date: '2026-12-09', value: 750 }); loc.updatedAt = 3000;
+    let m = mergeState(base, loc, rem);
+    if (JSON.stringify(m.settings.eodSym) !== '{"EL":"EL.PA"}' || !m.settings.sect || m.snapshots.length !== 1) bad.push('ajout perdu : ' + JSON.stringify([m.settings.eodSym, m.settings.sect, m.snapshots.length]));
+    m = mergeState(base, rem, loc);   // mêmes données vues de l'autre appareil
+    if (JSON.stringify(m.settings.eodSym) !== '{"EL":"EL.PA"}' || m.snapshots.length !== 1) bad.push('ajout perdu (sens inverse)');
+    // Suppression voulue d'un côté : reste supprimée ; modifié des deux côtés : le plus récent gagne
+    const rem2 = clone(rem); delete rem2.settings.eodSym; rem2.updatedAt = 2500;
+    const loc2 = clone(rem); loc2.snapshots.push({ id: 's2', date: '2026-12-10', value: 751 }); loc2.updatedAt = 3000;
+    m = mergeState(rem, loc2, rem2); if (m.settings.eodSym !== undefined) bad.push('suppression ignorée : ' + JSON.stringify(m.settings.eodSym));
+    const loc3 = clone(rem); loc3.settings.eodSym = { EL: 'EL.PAR' }; loc3.updatedAt = 3000; const rem3 = clone(rem); rem3.settings.eodSym = { EL: 'EL.XETRA' }; rem3.updatedAt = 2600;
+    if (mergeState(rem, loc3, rem3).settings.eodSym.EL !== 'EL.PAR') bad.push('conflit');
+    // Réglages › Cours européens : un code seulement proposé est signalé jusqu'à l'enregistrement
+    S.settings.manualTickers = ['EL']; S.settings.eodSym = {}; S.lots = [lot({ ticker: 'EL' })];
+    const box = document.createElement('div'); box.innerHTML = eodPanel();
+    if (!/proposé, pas encore enregistré/.test(box.textContent) || !/EL : code proposé mais pas encore enregistré/.test(box.textContent)) bad.push('code proposé non signalé : ' + box.textContent.slice(0, 160));
+    S.settings.eodSym = { EL: 'EL.PA' }; box.innerHTML = eodPanel();
+    if (/pas encore enregistré/.test(box.textContent)) bad.push('signalé à tort');
+    return bad.length ? bad.join(' | ') : true;
+  });
+
   await t('Clôtures du robot : positions sans cours du soir complétées, rien d’écrasé, EL et saut de cours exclus, bandeau nommé', async () => {
     const D = days(12), ls = lastSession(Date.now()), bad = [];
     S.settings.manualTickers = ['EL'];
